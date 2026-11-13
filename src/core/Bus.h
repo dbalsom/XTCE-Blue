@@ -1,9 +1,9 @@
 #pragma once
 
-#include "Log.h"
 #include <cassert>
 #include <cstdint>
 #include <vector>
+#include "Log.h"
 #include "cpu_types.h"
 
 #include "Cga.h"
@@ -94,6 +94,8 @@ public:
         address_ = 0;
         bus_status_ = BusStatus::Passive;
         cycle_ = 0;
+        cga_wait_pending_ = false;
+        cga_ready_cycle_ = 0;
         conversion_phase_ = ConversionPhase::Idle;
         conversion_write_valid_ = false;
         dma_state_ = sIdle;
@@ -101,7 +103,6 @@ public:
         lock_ = false;
         previous_passive_or_halt_ = true;
         last_non_dma_ready_ = true;
-        cga_phase_ = 0;
         last_kb_disabled_ = true;
         last_irq6_ = false;
     }
@@ -143,7 +144,6 @@ public:
     void tick() {
         _ticks++;
         cga_.tick3();
-        cga_phase_ = (cga_phase_ + 3) & 0x0f;
         pit_phase_++;
 
         // Handle PIT updates every 4 CPU cycles.
@@ -275,8 +275,8 @@ public:
                     }
                     else if (dmac_.isWriting()) {
                         const auto b = fdc_.dmaDeviceRead();
-                        // xtce::log::trace() << std::format("DMAC Channel 2 WRITE to address {:02X}->{:05X}\n", b, addr);
-                        // DMA uses the same memory map as CPU writes, including CGA VRAM.
+                        // xtce::log::trace() << std::format("DMAC Channel 2 WRITE to address {:02X}->{:05X}\n", b,
+                        // addr); DMA uses the same memory map as CPU writes, including CGA VRAM.
                         writeMemoryByte(addr & 0xFFFFF, b);
                     }
                     dmac_.service();
@@ -304,6 +304,9 @@ public:
             case sDelayedT1:
                 dma_state_ = sDelayedT2;
                 cycle_ = 0;
+                // A deferred CPU byte selects memory on its delayed T2.
+                // Completed accesses must not acquire another wait after DMA.
+                cga_ready_cycle_ = 0;
                 break;
             case sDelayedT2:
                 dma_state_ = sDelayedT3;
@@ -319,6 +322,11 @@ public:
         last_non_dma_ready_ = nonDMAReady();
         if (conversion_phase_ == ConversionPhase::Idle || (!getAEN() && dmaReady())) {
             ++cycle_;
+            if (cga_wait_pending_ && cycle_ == 1 && !getAEN() && dma_state_ != sDelayedT1) {
+                // Guessing at data conversion / DMA / CGA interaction here. don't take this as gospel
+                cga_ready_cycle_ = 2 + (cga_.memoryWaitTicks() + 2) / 3;
+                cga_wait_pending_ = false;
+            }
             tickDataConverter();
         }
     }
@@ -431,8 +439,9 @@ public:
             // Interrupt acknowledge
             const auto i = pic_.interruptAcknowledge();
             if (i != 0xFF && i != 0x08) {
-                xtce::log::trace() << "Interrupt acknowledge: vector " << std::hex << static_cast<int>(i) << std::dec << "\n"
-                          << std::flush;
+                xtce::log::trace() << "Interrupt acknowledge: vector " << std::hex << static_cast<int>(i) << std::dec
+                                   << "\n"
+                                   << std::flush;
             }
             return i;
         }
@@ -457,7 +466,8 @@ public:
                     }
                 case 0x60:
                     {
-                        // xtce::log::trace() << "PPI read from port " << std::hex << (_address & 3) << std::dec << "\n";
+                        // xtce::log::trace() << "PPI read from port " << std::hex << (_address & 3) << std::dec <<
+                        // "\n";
                         const uint8_t b = ppi_.read(address_ & 3);
                         updatePPI();
                         return b;
@@ -547,7 +557,7 @@ public:
         return 0;
     }
 
-    [[nodiscard]] uint8_t getCGA() const { return cga_phase_ >> 2; }
+    [[nodiscard]] uint8_t getCGA() const { return cga_.masterClockPhase() >> 2; }
 
 private:
     enum class ConversionPhase
@@ -584,6 +594,10 @@ private:
         address_ = address;
         bus_status_ = operation;
         cycle_ = 0;
+        cga_wait_pending_ = address >= CGA_ADDRESS && address < CGA_ADDRESS + CGA_APERTURE_SIZE &&
+            (operation == BusStatus::MemoryRead || operation == BusStatus::MemoryWrite ||
+             operation == BusStatus::InstructionFetch);
+        cga_ready_cycle_ = 0;
     }
 
     bool dataConversionReady() const {
@@ -644,7 +658,9 @@ private:
         if (bus_status_ == BusStatus::IoRead || bus_status_ == BusStatus::IoWrite) {
             return cycle_ > 2; // System board adds a wait state for onboard IO devices
         }
-        return true;
+        // Before T2 there is no MEMR/MEMW strobe; DMA can still steal T1.
+        // A pending selection during DMA stays unready until delayed T2.
+        return cga_wait_pending_ ? cycle_ == 0 : cycle_ >= cga_ready_cycle_;
     }
 
     [[nodiscard]] bool dack0() const {
@@ -740,6 +756,8 @@ private:
     uint32_t address_;
     BusStatus bus_status_;
     int cycle_;
+    bool cga_wait_pending_ = false;
+    int cga_ready_cycle_ = 0;
     ConversionPhase conversion_phase_ = ConversionPhase::Idle;
     uint32_t conversion_address_ = 0;
     unsigned conversion_lane_ = 0;
@@ -774,7 +792,6 @@ private:
     bool lock_;
     bool previous_passive_or_halt_;
     bool last_non_dma_ready_;
-    uint8_t cga_phase_;
     bool last_kb_disabled_{true};
     PcSpeakerCallback speaker_callback_{nullptr};
     uint64_t _ticks{0};
