@@ -109,6 +109,7 @@ bool TestRunner::runTestFile(const std::filesystem::path& filepath, size_t max_t
     std::cout << "========================================\n";
     const auto header = reader.GetHeader();
     const auto version = header.GetVersion();
+    intel_v2_capture_ = header.cpu_type == Moo::Reader::CPU8086 && header.GetVersionU16() >= 0x0102;
     std::cout << "Version: " << static_cast<int>(version.first) << "." << static_cast<int>(version.second) << "\n";
     std::cout << "CPU: " << header.cpu_name << "\n";
     std::cout << "Test Count: " << header.test_count << "\n";
@@ -127,6 +128,9 @@ bool TestRunner::runTestFile(const std::filesystem::path& filepath, size_t max_t
     if (selection_.execution == CpuExecution::Generated) {
         return runCases<xtce::generated::Cpu<SstBus>>(reader, filepath, max_tests);
     }
+    if (selection_.model == CpuModel::Intel8086) {
+        return runCases<Cpu<SstBus, uint16_t, 6>>(reader, filepath, max_tests);
+    }
     return runCases<Cpu<SstBus>>(reader, filepath, max_tests);
 }
 
@@ -144,13 +148,14 @@ bool TestRunner::runCases(Moo::Reader& reader, const std::filesystem::path& file
         }
     }();
     bool file_ok = true;
+    const auto filename = filepath.lexically_proximate(report_base_).generic_string();
     // Run up to max_tests for this file (if max_tests == 0, run all)
     size_t per_file_count = 0;
     for (const auto& test : reader) {
         if (max_tests != 0 && per_file_count >= max_tests) {
             break; // per-file cap reached
         }
-        if (!runTest(cpu, test, filepath)) {
+        if (!runTest(cpu, test, filename)) {
             file_ok = false;
         }
         ++per_file_count;
@@ -159,16 +164,41 @@ bool TestRunner::runCases(Moo::Reader& reader, const std::filesystem::path& file
     return file_ok;
 }
 
-// Run a single CPU test
+// Empty-queue v2 captures start at the first code fetch. Prefetched captures
+// start at the first QS pulse. Count opcode/prefix pulses to include setup
+// instructions and the trailing NOPs used to expose delayed interrupts.
 template<class CpuType>
-bool TestRunner::runTest(CpuType& cpu, const Moo::Reader::Test& test, const std::filesystem::path& filepath) {
+static SingleStepResult run8086Capture(CpuType& cpu, const Moo::Reader::Test& test, std::vector<CpuBusCycle>& trace) {
+    const auto& cycles = test.cycles;
+    auto remaining = std::ranges::count(cycles, 1, &Moo::Reader::Cycle::queue_op_status);
+    const bool prefetched = !test.init_state.queue.bytes.empty();
+    const int limit = static_cast<int>(cycles.size()) + 256;
+    for (int clock = 1; clock <= limit; ++clock) {
+        cpu.run_for(1);
+        const auto& pins = cpu.getBusCycle();
+        const bool first = pins.queue_status == QueueReadState::FirstByte;
+        if (trace.empty() && !(prefetched ? first : pins.ale)) {
+            continue;
+        }
+        if (first && remaining-- == 0) {
+            cpu.finishEuWriteback();
+            return {clock, true, static_cast<int>(trace.size())};
+        }
+        const auto i = trace.size();
+        trace.push_back(pins);
+        if (i < cycles.size()) {
+            cpu.getBus()->irq = cycles[i].pin_bitfield0.intr;
+            cpu.setNmiLine(cycles[i].pin_bitfield0.nmi);
+        }
+    }
+    return {limit, false, static_cast<int>(trace.size())};
+}
+
+template<class CpuType>
+static SingleStepResult executeSstCase(CpuType& cpu, const Moo::Reader::Test& test, bool intel_v2_capture,
+                                       bool logging, std::vector<CpuBusCycle>& trace) {
     cpu.reset();
     cpu.getBus()->reset();
-
-    ++total_tests_run_;
-    const auto fname = filepath.filename().string();
-    auto& summary = file_summaries_[fname];
-    ++summary.total;
 
     // Set initial registers
     for (const auto r : Moo::REG16Range()) {
@@ -182,29 +212,42 @@ bool TestRunner::runTest(CpuType& cpu, const Moo::Reader::Test& test, const std:
 
     const auto prefetched = std::min(test.bytes.size(), test.init_state.queue.bytes.size());
 
-    cpu.getBus()->setInstructionFetchBytes(test.bytes.size() - prefetched);
-    if constexpr (std::is_same_v<CpuType, xtce::generated::Cpu<SstBus>> || std::is_same_v<CpuType, NecCpu>) {
-        cpu.getBus()->setInstructionStream(test.bytes, prefetched);
+    if (!intel_v2_capture) {
+        cpu.getBus()->setInstructionFetchBytes(test.bytes.size() - prefetched);
+        if constexpr (!std::is_same_v<CpuType, Cpu<SstBus>>) {
+            cpu.getBus()->setInstructionStream(test.bytes, prefetched);
+        }
     }
     cpu.getBus()->capture = true;
     cpu.setPrefetchQueue(test.init_state.queue.bytes);
     cpu.setBusCycleCapture(true);
 
-    // Keep diagnostics limited to 3 failing tests per file.
-    // Every failed test still contributes to the per-category totals.
-    constexpr size_t detail_limit = 3;
-    const bool save_detail = summary.details_saved < detail_limit;
-    cpu.setCycleLogging(save_detail);
+    cpu.setCycleLogging(logging);
     cpu.setCycleLogCapacity(64);
     cpu.setTestNumber(test.index);
 
-    std::vector<CpuBusCycle> trace;
+    trace.clear();
     trace.reserve(test.cycles.size());
 
-    const auto step = runSingleStepObserved(cpu, test.bytes.size(), [&](int) { trace.push_back(cpu.getBusCycle()); });
+    if constexpr (std::is_same_v<CpuType, xtce::generated::Cpu<SstBus>> || std::is_same_v<CpuType, Cpu<SstBus, uint16_t, 6>>) {
+        if (intel_v2_capture && !test.cycles.empty()) {
+            return run8086Capture(cpu, test, trace);
+        }
+    }
+    return runSingleStepObserved(cpu, test.bytes.size(), [&](int) { trace.push_back(cpu.getBusCycle()); });
+}
+
+template<class CpuType>
+bool TestRunner::runTest(CpuType& cpu, const Moo::Reader::Test& test, const std::string& fname) {
+    ++total_tests_run_;
+    auto& summary = file_summaries_[fname];
+    ++summary.total;
+    const bool save_detail = summary.details_saved < 3;
+    std::vector<CpuBusCycle> trace;
+    const auto step = executeSstCase(cpu, test, intel_v2_capture_, false, trace);
 
     const bool word_bus = selection_.model == CpuModel::NecV30 || selection_.model == CpuModel::Intel8086;
-    auto [timing, bus, queue] = compareSstTrace(test.cycles, trace, word_bus);
+    auto [timing, bus, queue] = compareSstTrace(test.cycles, trace, word_bus, intel_v2_capture_);
     if (test.cycles.empty()) {
         timing = "SST has no cycle trace to validate";
     }
@@ -213,7 +256,7 @@ bool TestRunner::runTest(CpuType& cpu, const Moo::Reader::Test& test, const std:
         bus.clear();
         queue.clear();
     }
-    const auto accesses = compareSstAccesses(test.cycles, cpu.getBus()->accesses, word_bus);
+    const auto accesses = compareSstAccesses(test.cycles, cpu.getBus()->accesses, word_bus, intel_v2_capture_);
     if (!accesses.empty()) { bus = accesses; }
 
     bool reg_failed = false;
@@ -297,6 +340,7 @@ bool TestRunner::runTest(CpuType& cpu, const Moo::Reader::Test& test, const std:
         total_flag_failed_ += flag_failed;
 
         if (save_detail) {
+            executeSstCase(cpu, test, intel_v2_capture_, true, trace);
             FailureDetail detail{};
             detail.file = fname;
             detail.test_index = test.index;

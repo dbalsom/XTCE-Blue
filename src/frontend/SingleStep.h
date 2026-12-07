@@ -29,6 +29,11 @@ SingleStepResult runSingleStepObserved(CpuType& cpu, const std::size_t instructi
         const QueueReadState status = cpu.getQueueStatus();
 
         if (status == QueueReadState::FirstByte && bytes_read >= instruction_bytes) {
+            // The hardware dumps registers after the terminating QS pulse. Latch
+            // the retiring EU word without executing the newly decoded instruction.
+            if constexpr (requires { cpu.finishEuWriteback(); }) {
+                cpu.finishEuWriteback();
+            }
             return {.cycles = cycles, .completed = true, .instruction_cycles = instruction_cycles};
         }
 

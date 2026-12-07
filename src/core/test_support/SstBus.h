@@ -4,7 +4,10 @@
 
 // Shared SST adapter: retain ordered operand and I/O accesses for every core.
 struct SstBus : marty::testing::BasicFlatBus<true> {
-    uint8_t read() { return readByte(); }
+    uint8_t read() {
+        // The SST fixture drives vector 20h on both acknowledge cycles.
+        return bus_status == BusStatus::InterruptAcknowledge ? 0x20 : readByte();
+    }
     void write(uint8_t value) { writeByte(value); }
 
     // No motherboard devices are attached. These signals feed Intel diagnostics.

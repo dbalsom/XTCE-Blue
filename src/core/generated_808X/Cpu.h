@@ -47,8 +47,15 @@ public:
     uint16_t* getRegisters() { return core_.registers_; }
     uint16_t* getMainRegisters() { return &core_.registers_[24]; }
     uint16_t getRegister(Register reg) const { return core_.registers_[reg_to_idx(reg)]; }
-    void setRegister(Register reg, uint16_t value) { core_.registers_[reg_to_idx(reg)] = value; }
-    uint16_t getRealIP() { return uint16_t(core_.pc() - core_.queue_bytes_); }
+    void setRegister(Register reg, uint16_t value) {
+        if (reg == Register::FLAGS) {
+            core_.setFlags(value);
+        } else {
+            core_.registers_[reg_to_idx(reg)] = value;
+        }
+    }
+    void finishEuWriteback() { core_.finishEuWriteback(); }
+    uint16_t getRealIP() { return static_cast<uint16_t>(core_.pc() - core_.queue_bytes_); }
     uint16_t getInstructionPointer() const {
         return core_.instructionBoundary() ? core_.nextInstructionPointer() : core_.instructionPointer();
     }
@@ -57,6 +64,7 @@ public:
     uint64_t cycle() const { return core_.cycleCount(); }
     uint64_t instructionCount() const { return core_.instructionCount(); }
     bool isHalted() const { return core_.halted(); }
+    void setNmiLine(bool level) { core_.setNmiLine(level); }
 
     void reset() {
         core_.reset();
@@ -295,22 +303,22 @@ private:
     }
 
     void recordCycle(const Core& cpu, const Core::Cycle& pins, const CycleLogBusSignals& signals) {
-        if (capture_cycles_) {
-            cycle_snapshot_ = {};
-            cycle_snapshot_.phase = pins.t;
-            cycle_snapshot_.ale = pins.ale;
-            cycle_snapshot_.bhe = pins.bhe;
-            cycle_snapshot_.address = pins.address;
-            cycle_snapshot_.bus_status = pins.status;
-            cycle_snapshot_.segment_status = pins.segment;
-            cycle_snapshot_.memory_status = pins.memory;
-            cycle_snapshot_.io_status = pins.io;
-            cycle_snapshot_.data_valid = (pins.t == TState::T3 || pins.t == TState::TWait) &&
-                pins.ready && static_cast<BusStatus>(pins.status) == BusStatus::Passive;
-            cycle_snapshot_.data = pins.data;
-            cycle_snapshot_.queue_status = static_cast<QueueReadState>(pins.queueStatus());
-            cycle_snapshot_.queue_byte = pins.queueByte;
-        }
+        cycle_snapshot_ = {};
+        cycle_snapshot_.phase = pins.t;
+        cycle_snapshot_.ale = pins.ale;
+        cycle_snapshot_.bhe = pins.bhe;
+        cycle_snapshot_.ready = pins.ready;
+        cycle_snapshot_.locked = pins.lock;
+        cycle_snapshot_.address = pins.address;
+        cycle_snapshot_.bus_status = pins.status;
+        cycle_snapshot_.segment_status = pins.segment;
+        cycle_snapshot_.memory_status = pins.memory;
+        cycle_snapshot_.io_status = pins.io;
+        cycle_snapshot_.data_valid = (pins.t == TState::T3 || pins.t == TState::TWait) &&
+            pins.ready && static_cast<BusStatus>(pins.status) == BusStatus::Passive;
+        cycle_snapshot_.data = pins.data;
+        cycle_snapshot_.queue_status = static_cast<QueueReadState>(pins.queueStatus());
+        cycle_snapshot_.queue_byte = pins.queueByte;
         if (cycle_logging_) {
             updateLogger(pins, signals);
             const auto queue_status = static_cast<QueueReadState>(pins.queueStatus());
@@ -343,44 +351,18 @@ private:
     }
 
     void updateLogger(const Core::Cycle& pins, const CycleLogBusSignals& signals) {
-        const auto bus_status = static_cast<BusStatus>(pins.status);
-        const auto next_bus_status = static_cast<BusStatus>(pins.nextIoType);
-        if (pins.t == TState::T1) {
-            logger_.setCpuAddress(pins.address);
-        }
-        if (pins.t == TState::T2) {
-            static constexpr int segments[] = {0, 2, 1, 3};
-            logger_.setStatusHigh(segments[pins.segment]);
-            logger_.setBusOperation(bus_status);
-            if (bus_status == BusStatus::IoWrite || bus_status == BusStatus::MemoryWrite) {
-                logger_.setData(static_cast<uint8_t>(pins.address));
-            }
-        }
-        if ((pins.t == TState::T3 || pins.t == TState::TWait) && pins.ready &&
-            (pins.memory == 4 || pins.io == 4 || next_bus_status == BusStatus::InterruptAcknowledge)) {
-            logger_.setData(static_cast<uint8_t>(pins.data));
-        }
-        if ((pins.t == TState::T3 || pins.t == TState::TWait) && pins.ready) {
-            logger_.setStatus(BusStatus::Passive);
-        }
-        if (pins.loggerStatus >= 0) {
-            logger_.setStatus(static_cast<BusStatus>(pins.loggerStatus));
-        }
-        if (pins.nextBus == TState::T1 && (pins.t == TState::TIdle || pins.t == TState::T4) &&
-            next_bus_status != BusStatus::Passive) {
-            logger_.setStatus(next_bus_status);
-        }
         logger_.setAEN(signals.aen);
+        logger_.setCpuCycle(cycle_snapshot_, pins.address, pins.ready);
         logger_.setDMA(signals.dma);
         logger_.setPITBits(signals.pit);
-        logger_.setBusOperation(signals.bus_operation);
-        logger_.setInterruptFlag(pins.interruptFlag);
+        if (signals.aen) {
+            logger_.setBusOperation(signals.bus_operation);
+        }
         if (signals.dma_s3) {
             logger_.setDmaAddress(signals.dma_address);
         }
         else if (signals.dma_delayed_t2) {
             logger_.restoreCpuAddress();
-            logger_.setBusOperation(next_bus_status);
         }
         logger_.setReady(pins.ready);
         logger_.setLock(pins.lock);

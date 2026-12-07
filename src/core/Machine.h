@@ -26,6 +26,9 @@ class Machine
         if (selection_.execution == CpuExecution::Generated) {
             return function(*generated_);
         }
+        if (interpreted8086_) {
+            return function(*interpreted8086_);
+        }
         return function(*interpreted_);
     }
 
@@ -45,6 +48,9 @@ public:
             using Model = marty::intel::GeneratedCpu::Model;
             generated_ = std::make_unique<xtce::generated::Cpu<Bus>>(
                 selection.model == CpuModel::Intel8086 ? Model::Intel8086 : Model::Intel8088);
+        }
+        else if (selection.model == CpuModel::Intel8086) {
+            interpreted8086_ = std::make_unique<Cpu<Bus, uint16_t, 6>>();
         }
         else {
             interpreted_ = std::make_unique<Cpu<Bus>>();
@@ -163,12 +169,10 @@ public:
                                                 "Waiting for second byte",
                                                 "Single cycle wait",
                                                 "Halting start",
-                                                "Halting 3",
-                                                "Halting 2",
-                                                "Halting 1",
                                                 "Halted",
                                                 "Suspending"};
-        return names[static_cast<unsigned>(interpreted_->getMCState())];
+        return names[interpreted8086_ ? static_cast<unsigned>(interpreted8086_->getMCState())
+                                      : static_cast<unsigned>(interpreted_->getMCState())];
     }
 
     uint64_t cycleCount() const {
@@ -281,6 +285,7 @@ private:
     MachineState state_ = MachineState::Stopped;
     uint64_t last_pit_ticks_ = 0;
     std::unique_ptr<Cpu<Bus>> interpreted_;
+    std::unique_ptr<Cpu<Bus, uint16_t, 6>> interpreted8086_;
     std::unique_ptr<xtce::generated::Cpu<Bus>> generated_;
     std::unique_ptr<xtce::nec::Cpu<Bus>> nec_;
 };

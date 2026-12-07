@@ -416,7 +416,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     CLI::App cli_app{std::format("{} v{}", APP_NAME, APP_VERSION)};
     argv = cli_app.ensure_utf8(argv);
     cli_app.add_option("--cpu-core", cfg.cpu_core, "CPU execution: interpreted or generated");
-    cli_app.add_option("--cpu-model", cfg.cpu_model, "CPU model: 8088, 8086, v20 or v30 (8086/NEC require generated)");
+    cli_app.add_option("--cpu-model", cfg.cpu_model, "CPU model: 8088, 8086, v20 or v30 (NEC requires generated)");
     auto* off_rails_option = cli_app.add_flag(
         "--off-rails", cfg.off_rails,
         "Enable the off-rails heuristic: stop after 20 consecutive 00 or FF opcodes (disabled by default)");
@@ -519,60 +519,12 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
             return SDL_APP_FAILURE;
         }
 
-        const auto test_runner = new TestRunner(cpu_selection, cfg.test_mode);
-        const auto has_opcode_prefix = [](const std::string& name)
-        {
-            const auto length = name.find('.');
-            if (length != 2 && length != 4) {
-                return false;
-            }
-            return std::all_of(name.begin(), name.begin() + length, [](unsigned char c) { return std::isxdigit(c); });
-        };
+        TestRunner test_runner(cpu_selection, cfg.test_mode);
         if (!cfg.test_path.empty()) {
-            const std::filesystem::path p(cfg.test_path);
-            if (std::filesystem::is_directory(p)) {
-                for (const auto& entry : std::filesystem::directory_iterator(p)) {
-                    if (!entry.is_regular_file()) {
-                        continue;
-                    }
-                    const auto name = entry.path().filename().string();
-                    if (name.size() < 3) {
-                        continue;
-                    }
-                    // NEC extended opcodes use four hex digits, e.g. "0F10.MOO.gz".
-                    if (!has_opcode_prefix(name)) {
-                        continue;
-                    }
-                    int val = 0;
-                    try {
-                        val = std::stoi(name.substr(0, 2), nullptr, 16);
-                    }
-                    catch (...) {
-                        continue;
-                    }
-                    if (val >= startVal && val <= endVal) {
-                        test_runner->addFiles(entry.path().string());
-                    }
-                }
-            }
-            else if (std::filesystem::is_regular_file(p)) {
-                const auto name = p.filename().string();
-                if (has_opcode_prefix(name)) {
-                    try {
-                        const int val = std::stoi(name.substr(0, 2), nullptr, 16);
-                        if (val >= startVal && val <= endVal) {
-                            test_runner->addFiles(p.string());
-                        }
-                    }
-                    catch (...) {
-                        /* ignore */
-                    }
-                }
-            }
-            test_runner->listFiles();
+            test_runner.addFiles(cfg.test_path, startVal, endVal);
+            test_runner.listFiles();
         }
-        const bool passed = test_runner->runAllTests(cfg.test_max);
-        delete test_runner;
+        const bool passed = test_runner.runAllTests(cfg.test_max);
         return passed ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
     }
 

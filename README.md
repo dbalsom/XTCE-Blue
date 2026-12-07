@@ -77,6 +77,7 @@ You can select the core at runtime via:
 
 ```
 xtce-blue --cpu-core interpreted --cpu-model 8088 
+xtce-blue --cpu-core interpreted --cpu-model 8086
 xtce-blue --cpu-core generated --cpu-model 8088
 xtce-blue --cpu-core generated --cpu-model 8086
 xtce-blue --cpu-core generated --cpu-model v20
@@ -85,13 +86,22 @@ xtce-blue --cpu-core generated --cpu-model v30
 
 ## Single-step tests
 
-XTCE-Blue passes my [8088](https://github.com/SingleStepTests/8088) and [V20](https://github.com/SingleStepTests/v20)
+XTCE-Blue passes my [8088](https://github.com/SingleStepTests/8088), 
+[8086]([8088](https://github.com/SingleStepTests/8086) and [V20](https://github.com/SingleStepTests/v20)
 SingleStepTest CPU test suites, 100%, for every cycle trace, including all undefined flags.
 
 You can run a SST suite with `run-tests --test-path <file-or-directory> --test-max 0`.
 For every CPU core, `--test-mode architecture` checks registers, all FLAGS bits,
 final RAM, and the ordered memory and I/O accesses. `--test-mode cycles` also
 checks clock timing and bus/queue signals.
+
+For the Intel 8086 v2 corpus, select either 8086 core and point the runner at
+`v2` or `v2_undefined`.
+
+```sh
+xtce-blue --cpu-model 8086 run-tests --test-path /path/to/8086/v2 --test-mode cycles --test-max 0
+xtce-blue --cpu-model 8086 run-tests --test-path /path/to/8086/v2_undefined --test-mode cycles --test-max 0
+```
 
 ## Floppy Image mounting
 
