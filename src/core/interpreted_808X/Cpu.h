@@ -137,6 +137,7 @@ public:
 
     void setBusCycleCapture(bool enabled) { capture_bus_cycles_ = enabled; }
     void setNmiLine(bool level) { nmi_line_ = level; }
+    void setBusyLine(bool level) { test_pin_ = level; }
     [[nodiscard]] const CpuBusCycle& getBusCycle() const { return bus_cycle_; }
 
     // Call after reset and setting CS:IP, before execution. PC is the BIU's
@@ -186,6 +187,7 @@ public:
         pc() = 0;
         nmi_requested_ = false;
         nmi_line_ = trap_ = interrupt_shadow_ = boundary_inhibited_ = false;
+        test_pin_ = true;
         nmi_samples_ = 0;
         alu_ = 0;
         alu_input_ = 0;
@@ -997,13 +999,16 @@ private:
                     break;
                 }
             case 0x15: // DAS
-                carry_ = carry_ || a > (auxiliary_ ? 0x9fU : 0x99U);
-                auxiliary_ = auxiliary_ || (a & 0x0f) > 9;
+                {
+                    const auto al = static_cast<uint8_t>(a);
+                    carry_ = carry_ || al > (auxiliary_ ? 0x9fU : 0x99U);
+                    auxiliary_ = auxiliary_ || (al & 0x0f) > 9;
 
-                v = a - (auxiliary_ ? 0x06 : 0) - (carry_ ? 0x60 : 0);
-                overflow_ = (a & ~v & 0x80) != 0;
-                doPZS(v);
-                break;
+                    v = static_cast<uint8_t>(al - (auxiliary_ ? 0x06 : 0) - (carry_ ? 0x60 : 0));
+                    overflow_ = (al & ~v & 0x80) != 0;
+                    doPZS(v);
+                    break;
+                }
             case 0x16: // AAA
                 carry_ = (auxiliary_ || (a & 0xf) > 9);
                 auxiliary_ = carry_;
@@ -1973,8 +1978,8 @@ private:
             case 0x04: // NCZ - Decrement count register, true if not zero
                 --counter_;
                 return counter_ != -1;
-            case 0x05: // TEST - no 8087 emulated yet
-                return true;
+            case 0x05: // TEST input sampled by WAIT
+                return test_pin_;
             case 0x06: // OF - if overflow flag set
                 return of(); // only used in INTO
             case 0x07: // CY - if carry set
@@ -2322,6 +2327,7 @@ private:
     bool console_logging_;
 
     bool nmi_requested_, nmi_line_, trap_, interrupt_shadow_, boundary_inhibited_;
+    bool test_pin_;
     unsigned nmi_samples_;
 
     TState bus_state_;

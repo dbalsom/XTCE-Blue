@@ -65,6 +65,7 @@ public:
     uint64_t instructionCount() const { return core_.instructionCount(); }
     bool isHalted() const { return core_.halted(); }
     void setNmiLine(bool level) { core_.setNmiLine(level); }
+    void setBusyLine(bool level) { core_.setTestPin(level); }
 
     void reset() {
         core_.reset();
