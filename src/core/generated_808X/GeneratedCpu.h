@@ -618,13 +618,16 @@ private:
                 }
 
             case AluOp::DAS: // DAS
-                carry_ = carry_ || a > (auxiliary_ ? 0x9fU : 0x99U);
-                auxiliary_ = auxiliary_ || (a & 0x0f) > 9;
+                {
+                    const auto al = static_cast<uint8_t>(a);
+                    carry_ = carry_ || al > (auxiliary_ ? 0x9fU : 0x99U);
+                    auxiliary_ = auxiliary_ || (al & 0x0f) > 9;
 
-                v = a - (auxiliary_ ? 0x06 : 0) - (carry_ ? 0x60 : 0);
-                overflow_ = (a & ~v & 0x80) != 0;
-                doPZS(v);
-                break;
+                    v = static_cast<uint8_t>(al - (auxiliary_ ? 0x06 : 0) - (carry_ ? 0x60 : 0));
+                    overflow_ = (al & ~v & 0x80) != 0;
+                    doPZS(v);
+                    break;
+                }
 
             case AluOp::AAA: // AAA
                 carry_ = (auxiliary_ || (a & 0xf) > 9);
