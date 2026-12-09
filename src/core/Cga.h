@@ -242,14 +242,12 @@ public:
     CGA() { reset(); }
 
     void reset() {
-        cga_phase_ = 0;
         crtc_.reset();
         memset(vram_, 0, sizeof(vram_));
         memset(buf_, 0, sizeof(buf_));
         back_buf_ = 0;
         front_buf_ = 1;
 
-        cga_phase_ = 0;
         ticks_ = 0;
 
         clock_divisor_ = 1;
@@ -340,6 +338,18 @@ public:
 
     void writeMem(const uint16_t address, const uint8_t data) { vram_[address & CGA_APERTURE_MASK] = data; }
 
+    [[nodiscard]] uint8_t masterClockPhase() const { return ticks_ & 0x0f; }
+
+    // Return CGA memory wait state ticks in OSC tick counts
+    [[nodiscard]] unsigned memoryWaitTicks() const {
+        // OSC ticks from memory selection to IO_READY
+        // Q1 must rise strictly after selection, then !RAS must rise eight ticks later.
+        // This clock runs even during blanking/retrace.
+        // https://martypc.blogspot.com/2023/05/exploring-cga-wait-states.html
+        static constexpr uint8_t delays[] = {14, 13, 12, 11, 10, 9, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15};
+        return delays[masterClockPhase()];
+    }
+
     uint8_t* getBackBuffer();
     [[nodiscard]] size_t getBackBufferSize() const;
     // Front buffer accessors (visible rasterized indexed buffer)
@@ -373,7 +383,6 @@ public:
         if ((ticks_ & char_clock_mask_) == 0) {
             tickCharacter();
         }
-        cga_phase_ = (cga_phase_ + 3) & 0x0f;
     }
 
     // Three consecutive master clocks per CPU clock. There can be at most
@@ -382,16 +391,12 @@ public:
         const auto distance = char_clock_mask_ + 1 - (ticks_ & char_clock_mask_);
         if (distance <= 3) {
             ticks_ += distance;
-            // Character processing sees the phase before its clock completes.
             // Deferred clock changes must see the exact character boundary.
-            cga_phase_ = (cga_phase_ + 3 * (distance - 1)) & 0x0f;
             tickCharacter();
             ticks_ += 3 - distance;
-            cga_phase_ = (cga_phase_ + 3 * (4 - distance)) & 0x0f;
         }
         else {
             ticks_ += 3;
-            cga_phase_ = (cga_phase_ + 9) & 0x0f;
         }
     }
 
@@ -491,7 +496,6 @@ private:
     size_t front_buf_{1};
 
     Crtc6845 crtc_{};
-    uint8_t cga_phase_{0};
     uint64_t ticks_{0};
 
     int clock_divisor_{1};
@@ -571,7 +575,8 @@ private:
     [[nodiscard]] bool isCursorActive() const { return crtc_.cursor_immediate() && cursor_blink_state_; }
 
     void tick_lchar() {
-        // xtce::log::trace() << "CGA: tick_lchar at beamX=" << beamX_ << " beamY=" << beamY_ << " rba=" << rba_ << "\n";
+        // xtce::log::trace() << "CGA: tick_lchar at beamX=" << beamX_ << " beamY=" << beamY_ << " rba=" << rba_ <<
+        // "\n";
 
         // Only render if within display extents
         if (rba_ < (CGA_MAX_CLOCK - 16)) {
@@ -608,7 +613,8 @@ private:
     }
 
     void tick_hchar() {
-        // xtce::log::trace() << "CGA: tick_hchar at beamX=" << beamX_ << " beamY=" << beamY_ << " rba=" << rba_ << "\n";
+        // xtce::log::trace() << "CGA: tick_hchar at beamX=" << beamX_ << " beamY=" << beamY_ << " rba=" << rba_ <<
+        // "\n";
         //  Only render if within display extents
         if (rba_ < (CGA_MAX_CLOCK - 8)) {
             if (crtc_.den()) {

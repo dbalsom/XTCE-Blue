@@ -258,10 +258,12 @@ public:
             uint8_t bhe : 1; // 80286/80386 only
             uint8_t ready : 1;
             uint8_t lock : 1;
-            uint8_t  : 4; // unused bits
+            uint8_t intr : 1;
+            uint8_t nmi : 1;
+            uint8_t  : 2;
 
             BitField0() :
-                ale(0), bhe(0), ready(0), lock(0) {
+                ale(0), bhe(0), ready(0), lock(0), intr(0), nmi(0) {
             }
 
             BitField0(const uint8_t data) {
@@ -872,17 +874,12 @@ private:
         mooheader_.test_count = Read<uint32_t>();
 
         mooheader_.cpu_name = std::string(8, ' ');
-        if (mooheader_.GetVersionU16() == 0x0100) {
-            // MOO version 1.0
-            ReadBytes(&mooheader_.cpu_name[0], 4);
-        }
-        else if (mooheader_.GetVersionU16() == 0x0101) {
-            // MOO version 1.1
+        if (mooheader_.version_major == 1 && mooheader_.version_minor <= 2) {
             ReadBytes(&mooheader_.cpu_name[0], 4);
         }
         else {
             std::stringstream err;
-            err << "Unsupported MOO version: " << mooheader_.version_major << "." << mooheader_.version_minor;
+            err << "Unsupported MOO version: " << unsigned(mooheader_.version_major) << "." << unsigned(mooheader_.version_minor);
             throw std::runtime_error(err.str());
         }
 

@@ -3,9 +3,12 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 #include <filesystem>
 #include <algorithm>
+#include <charconv>
+#include <cctype>
 #include <fstream>
 #include <iostream>
 #include <unordered_map>
@@ -30,31 +33,52 @@ public:
         cycle_validation_ = mode == "cycles" || (mode == "auto" && cpuFamily(selection.model) == CpuFamily::Intel);
     }
 
-    // Add all files matching .MOO or .MOO.gz from the provided path.
-    // If `path` is a directory, it will be traversed recursively.
-    // If `path` is a file and matches the extensions, it will be added.
-    void addFiles(const std::string& pathStr) {
+    // Collect .MOO and .MOO.gz files, skipping the instruction-timed interrupt suite.
+    void addFiles(const std::filesystem::path& path, int first_opcode = -1, int last_opcode = 255) {
         namespace fs = std::filesystem;
-        const fs::path p(pathStr);
-        if (!fs::exists(p)) {
+        const fs::path p = fs::absolute(path);
+        const auto isInstructionTimed = [](const fs::path& component) {
+            return std::ranges::equal(component.u8string(), std::string_view{"tin_instruction"}, {},
+                                      [](unsigned char c) { return std::tolower(c); });
+        };
+        if (!fs::exists(p) || std::ranges::any_of(p.lexically_normal(), isInstructionTimed)) {
             return;
         }
+
+        if (report_base_.empty()) {
+            report_base_ = fs::is_directory(p) ? p : p.parent_path();
+        }
+        auto add = [&](const fs::path& file) {
+            const auto name = file.filename().string();
+            if (!matchesExtension(name)) {
+                return;
+            }
+            if (first_opcode >= 0) {
+                // NEC extended opcodes use four hex digits, e.g. 0F10.MOO.gz.
+                const auto length = name.find('.');
+                if ((length != 2 && length != 4) ||
+                    !std::all_of(name.begin(), name.begin() + length, [](unsigned char c) { return std::isxdigit(c); })) {
+                    return;
+                }
+                int opcode = 0;
+                std::from_chars(name.data(), name.data() + 2, opcode, 16);
+                if (opcode < first_opcode || opcode > last_opcode) {
+                    return;
+                }
+            }
+            files_.push_back(file);
+        };
 
         if (fs::is_regular_file(p)) {
-            if (matchesExtension(p.filename().string())) {
-                files_.push_back(fs::absolute(p));
-            }
-            return;
+            add(p);
         }
-
-        if (fs::is_directory(p)) {
-            for (auto const& entry : fs::recursive_directory_iterator(p)) {
-                if (!entry.is_regular_file()) {
-                    continue;
+        else if (fs::is_directory(p)) {
+            for (fs::recursive_directory_iterator it(p), end; it != end; ++it) {
+                if (it->is_regular_file()) {
+                    add(it->path());
                 }
-                const auto name = entry.path().filename().string();
-                if (matchesExtension(name)) {
-                    files_.push_back(fs::absolute(entry.path()));
+                else if (isInstructionTimed(it->path().filename())) {
+                    it.disable_recursion_pending();
                 }
             }
         }
@@ -73,9 +97,10 @@ public:
 private:
     CpuSelection selection_;
     bool cycle_validation_ = true;
+    bool intel_v2_capture_ = false;
     using NecCpu = xtce::nec::Cpu<SstBus>;
     bool runTestFile(const std::filesystem::path& filepath, size_t max_tests = 0);
-    template<class CpuType> bool runTest(CpuType& cpu, const Moo::Reader::Test& test, const std::filesystem::path& filepath);
+    template<class CpuType> bool runTest(CpuType& cpu, const Moo::Reader::Test& test, const std::string& filename);
     template<class CpuType> bool runCases(Moo::Reader& reader, const std::filesystem::path& filepath, size_t max_tests);
 
     // Summary reporting
@@ -193,4 +218,5 @@ private:
     }
 
     std::vector<std::filesystem::path> files_;
+    std::filesystem::path report_base_;
 };

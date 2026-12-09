@@ -92,7 +92,4 @@ inline void validateMachineCpu(CpuSelection selection) {
     if (cpuFamily(selection.model) == CpuFamily::Nec && selection.execution == CpuExecution::Interpreted) {
         throw std::invalid_argument("NEC V20/V30 support is generated only; no interpreted NEC core is planned");
     }
-    if (selection.model == CpuModel::Intel8086 && selection.execution == CpuExecution::Interpreted) {
-        throw std::invalid_argument("8086 machine support requires --cpu-core generated");
-    }
 }
