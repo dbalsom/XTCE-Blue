@@ -12,21 +12,20 @@
 #include "../core/test_support/FlatBus.h"
 
 inline std::string compareSstAccesses(const std::span<const Moo::Reader::Cycle> cycles,
-    const std::span<const marty::testing::BusAccess> actual, bool word_bus, bool raw_status = false) {
+    const std::span<const marty::testing::BusAccess> actual, bool word_bus) {
     std::vector<marty::testing::BusAccess> expected;
     uint32_t address = 0;
-    uint8_t status = 7;
+    auto status = BusStatus::Passive;
     bool high_enabled = false;
     for (const auto& cycle : cycles) {
         if (cycle.pin_bitfield0.ale) {
             address = cycle.address_latch;
-            static constexpr uint8_t from_pins[] = {0, 1, 2, 5, 6, 3, 4, 7};
-            status = raw_status ? from_pins[cycle.bus_status & 7] : cycle.bus_status;
+            status = static_cast<BusStatus>(cycle.bus_status & 7);
             high_enabled = !cycle.pin_bitfield1.bhe;
         }
-        if (cycle.t_state == 3 && status >= 1 && status <= 4) {
-            const bool port = status <= 2;
-            const bool write = status == 2 || status == 4;
+        const bool port = status == BusStatus::IoRead || status == BusStatus::IoWrite;
+        if (cycle.t_state == 3 && (port || status == BusStatus::MemoryRead || status == BusStatus::MemoryWrite)) {
+            const bool write = status == BusStatus::IoWrite || status == BusStatus::MemoryWrite;
             const unsigned lanes = word_bus && !(address & 1) && high_enabled ? 2 : 1;
             const unsigned shift = word_bus && (address & 1) ? 8 : 0;
             for (unsigned lane = 0; lane < lanes; ++lane) {
@@ -68,7 +67,7 @@ struct SstTraceComparison {
 // Compare captured CpuBusCycles to Moo cycles
 inline SstTraceComparison compareSstTrace(const std::span<const Moo::Reader::Cycle> expected,
                                           const std::span<const CpuBusCycle> actual, bool word_bus = false,
-                                          bool raw_status = false) {
+                                          bool capture_pins = false) {
     SstTraceComparison result;
 
     if (expected.size() != actual.size()) {
@@ -89,23 +88,22 @@ inline SstTraceComparison compareSstTrace(const std::span<const Moo::Reader::Cyc
 
         check(result.timing, "T-state", e.t_state, static_cast<unsigned>(a.phase));
         check(result.bus, "ALE", e.pin_bitfield0.ale, a.ale);
-        if (word_bus && (!raw_status || e.pin_bitfield0.ale)) {
+        if (word_bus && (!capture_pins || e.pin_bitfield0.ale)) {
             check(result.bus, "BHE", e.pin_bitfield1.bhe, a.bhe);
         }
-        if (raw_status && e.pin_bitfield0.ale) {
+        const auto status = static_cast<BusStatus>(e.bus_status & 7);
+        if (capture_pins && e.pin_bitfield0.ale) {
             data_mask = e.address_latch & 1 ? 0xff00 : e.pin_bitfield1.bhe ? 0x00ff : 0xffff;
-            acknowledge = e.bus_status == 0;
+            acknowledge = status == BusStatus::InterruptAcknowledge;
         }
-        if (raw_status) {
+        if (capture_pins) {
             check(result.bus, "READY", e.pin_bitfield0.ready, a.ready);
             check(result.bus, "LOCK", !e.pin_bitfield0.lock, a.locked);
         }
 
-        // MOO has its own bus-status numbering. Convert the CPU's S2:S0 pins.
-        static constexpr uint8_t moo_bus_status[] = {0, 1, 2, 5, 6, 3, 4, 7};
-        check(result.bus, "S2:S0", e.bus_status, raw_status ? a.bus_status : moo_bus_status[a.bus_status & 7]);
+        check(result.bus, "S2:S0", e.bus_status & 7, a.bus_status & 7);
         // S4:S3 carry address bits at T1. Idle pins may retain the setup program's bus state.
-        if (!raw_status || (e.t_state != 0 && e.t_state != 1)) {
+        if (!capture_pins || (e.t_state != 0 && e.t_state != 1)) {
             check(result.bus, "S4:S3", e.segment_status, a.segment_status);
         }
         check(result.bus, "MRDC/AMWC/MWTC", e.memory_status, a.memory_status);
@@ -114,7 +112,8 @@ inline SstTraceComparison compareSstTrace(const std::span<const Moo::Reader::Cyc
         // The V2 address field is the multiplexed bus.
         // Compare an address only while ALE is asserted.
         // INTA and HALT do not address memory or an I/O device.
-        if (e.pin_bitfield0.ale && a.ale && (!raw_status || (e.bus_status != 0 && e.bus_status != 3))) {
+        if (e.pin_bitfield0.ale && a.ale &&
+            (!capture_pins || (status != BusStatus::InterruptAcknowledge && status != BusStatus::Halt))) {
             check(result.bus, "address", e.address_latch, a.address);
         }
 

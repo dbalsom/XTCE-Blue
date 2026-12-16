@@ -436,7 +436,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     run_test->add_option("--test-max", cfg.test_max, "Maximum number of tests to run (0 = no limit)");
     run_test
         ->add_option("--test-mode", cfg.test_mode,
-                     "Validation: auto (Intel cycles, NEC architecture), architecture or cycles")
+                     "Validation: auto (cycles, architecture for V20), architecture or cycles")
         ->check(CLI::IsMember({"auto", "architecture", "cycles"}));
     run_test
         ->add_option(

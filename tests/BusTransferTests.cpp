@@ -55,19 +55,24 @@ static void cgaByteTiming() {
             for (uint32_t address : {0xb8000u, 0xbbfffu, 0xbc000u, 0xbffffu}) {
                 bus.reset();
                 ticks(bus, phase); // Multiplication by three visits all 16 master phases.
+
                 const auto begin = bus.cga()->getDebugState().ticks;
                 const auto pit_begin = bus.pit()->getTicks();
                 const auto data_clock = byteDataClock(bus, address);
+
                 bus.cga()->writeMem(address - 0xb8000, 0x5a);
                 bus.startAccess(address, operation);
+
                 for (unsigned clock = 1; clock < data_clock; ++clock) {
                     bus.tick();
                     require(!bus.ready() && !bus.ready(), "CGA READY stays low until synchronized release");
                     require(bus.peek(address) == 0x5a, "inspection and wait clocks have no VRAM side effects");
                     require(bus.getCGA() == ((begin + clock * 3) & 15) >> 2, "bus phase follows CGA master clock");
                 }
+
                 bus.tick();
                 require(bus.ready(), "CGA READY rises on the oracle clock");
+
                 if (operation == BusStatus::MemoryWrite) {
                     bus.writeTransfer(address, 0xa5, 1, operation);
                     require(bus.peek(address ^ 0x4000) == 0xa5, "accepted byte write updates its VRAM mirror");
@@ -75,8 +80,11 @@ static void cgaByteTiming() {
                 else {
                     require(bus.readTransfer(address, 1, operation) == 0x5a, "accepted byte read/fetch returns VRAM");
                 }
+
                 require(bus.cga()->getDebugState().ticks == begin + data_clock * 3 &&
-                    bus.pit()->getTicks() > pit_begin, "devices continue running through CGA stalls");
+
+                bus.pit()->getTicks() > pit_begin, "devices continue running through CGA stalls");
+
                 ticks(bus, 16);
                 require(bus.ready(), "completed wait does not restart when CGA phase wraps");
             }
@@ -411,13 +419,26 @@ static void necInterruptLock(marty::nec::GeneratedCpu::Model model, unsigned wai
         bus.irq = true;
         unsigned inta_cycles = 0, inta_waits = 0;
         bool expected_lock = false, saw_dma = false, saw_pending_dma = false;
+        bool inta_active = false;
+
         for (unsigned n = 0; n < 2000; ++n) {
             const auto pins = cpu.clock(bus);
             if (pins.status == 0 && pins.t == TState::T1) {
+                inta_active = true;
                 ++inta_cycles;
                 require(inta_cycles <= 2 && pins.lock == (inta_cycles == 2),
                     "BUSLOCK is inactive at first INTA T1 and still active at second INTA T1");
             }
+
+            if (inta_active) {
+                require(pins.io == 0 && pins.memory == 0, "INTA keeps the I/O and memory strobes inactive");
+                if (pins.t != TState::T1) {
+                    require(pins.segment == 2 && ((pins.multiplexed >> 16) & 3) == 2,
+                        "INTA drives S4:S3 = 10 from T2 through T4, including READY waits");
+                }
+                inta_active = pins.t != TState::T4;
+            }
+
             if (pins.status == 0 && pins.t == TState::T2) {
                 expected_lock = inta_cycles == 1;
                 require(pins.lock == expected_lock, "BUSLOCK asserts at first INTA T2 and releases at second INTA T2");
@@ -425,27 +446,35 @@ static void necInterruptLock(marty::nec::GeneratedCpu::Model model, unsigned wai
                     bus.dmac()->setDMARequestLine(0, true);
                 }
             }
+
             require(pins.lock == expected_lock && bus.locked == expected_lock,
                 "NEC pins and motherboard retain the INTA lock state across clocks and READY stalls");
+
             if (pins.t == TState::TWait && inta_cycles && bus.acknowledgements < (interrupt + 1) * 2) {
                 ++inta_waits;
             }
+
             if (expected_lock) {
                 require(!bus.getAEN(), "DMA must not acquire the bus during the protected INTA interval");
                 saw_pending_dma |= bus.getDMAS() == 1;
             }
+
             saw_dma |= bus.getAEN();
             if (cpu.halted() && bus.acknowledgements == (interrupt + 1) * 2 &&
                 (!request_dma || (saw_dma && bus.getDMAS() == 0))) {
                 break;
             }
         }
+
         require(cpu.halted() && cpu.r[24] == interrupt + 1 && cpu.r[28] == 0x1000,
             "NEC INTA handler returns with its stack restored");
+
         require(inta_cycles == 2 && bus.acknowledgements == (interrupt + 1) * 2 &&
                 !bus.locked && bus.lock_edges == (interrupt + 1) * 2,
             "each NEC interrupt produces exactly two acknowledges and two LOCK edges");
+
         require(!wait_clocks || inta_waits > 0, "NEC INTA test exercises READY wait states");
+
         require(!request_dma || (saw_pending_dma && saw_dma), "pending DMA resumes after INTA unlocks the bus");
     }
 
@@ -453,7 +482,9 @@ static void necInterruptLock(marty::nec::GeneratedCpu::Model model, unsigned wai
     for (unsigned n = 0; n < 100 && !bus.locked; ++n) {
         cpu.clock(bus);
     }
+
     require(bus.locked, "reset test interrupts a locked acknowledge pair");
+
     cpu.reset();
     cpu.clock(bus);
     require(!cpu.pins.lock && !bus.locked, "CPU reset clears an incomplete INTA lock");
@@ -475,19 +506,25 @@ static void cgaInstructionFetch(CpuType& cpu) {
     for (unsigned mode = 0; mode < 3; ++mode) {
         for (unsigned phase = 0; phase < 16; ++phase) {
             cpu.reset();
+
             auto& bus = *cpu.getBus();
             bus.reset();
             bus.accesses.clear();
             bus.pic()->write(1, 0xff);
+
             cpu.setRegister(Register::CS, phase & 1 ? 0xbc00 : 0xb800);
             cpu.setPrefetchQueue({});
+
             const uint8_t program[] = {0xb8, 0x34, 0x12, 0x40, 0xf4}; // MOV AX,1234; INC AX; HLT
             for (unsigned n = 0; n < sizeof(program); ++n) {
                 bus.cga()->writeMem(n, program[n]);
             }
+
             ticks(bus, phase);
+
             cpu.setBusCycleCapture(mode == 1);
             cpu.setCycleLogging(mode == 2);
+
             unsigned clocks = 0, waits = 0, fetches = 0;
             while (!halted(cpu) && clocks < 500) {
                 cpu.run_for(1);
@@ -495,7 +532,10 @@ static void cgaInstructionFetch(CpuType& cpu) {
                 if (mode == 1 && !bus.accesses.empty()) {
                     const auto& cycle = cpu.getBusCycle();
                     const auto& access = bus.accesses.back();
-                    if (cycle.ale) { waits = 0; }
+                    if (cycle.ale) {
+                        waits = 0;
+                    }
+
                     if (access.operation == BusStatus::InstructionFetch) {
                         waits += cycle.phase == TState::TWait;
                         if (cycle.data_valid) {
@@ -508,14 +548,17 @@ static void cgaInstructionFetch(CpuType& cpu) {
                     }
                 }
             }
+
             require(halted(cpu) && cpu.getRegister(Register::AX) == 0x1235,
                 "CPU executes a program fetched from either CGA aperture");
+
             if (mode == 0) {
                 reference_clocks[phase] = clocks;
             }
             else {
                 require(clocks == reference_clocks[phase], "fast, capture and logged VRAM execution agree");
             }
+
             require(mode != 1 || fetches > 0, "capture exercised CGA instruction fetches");
         }
     }
@@ -527,12 +570,14 @@ static void cpuTransfers(CpuType& cpu, bool word_cpu, uint16_t port, unsigned ru
     auto& bus = *cpu.getBus();
     bus.reset();
     bus.accesses.clear();
-    // This fixture does not initialize a BIOS interrupt handler. Suppress the
+
+    // This test does not initialize a BIOS interrupt handler. Suppress the
     // reset PIT interrupt, which can wake NEC HLT even with IF clear.
     bus.pic()->write(1, 0xff);
     cpu.setRegister(Register::CS, 0x1000);
     cpu.setRegister(Register::DS, 0xb800);
     cpu.setRegister(Register::DX, port);
+
     const uint8_t program[] = {
         0xb8,0x34,0x56,       // MOV AX,5634
         0xef, 0xed,           // OUT DX,AX; IN AX,DX
@@ -544,44 +589,56 @@ static void cpuTransfers(CpuType& cpu, bool word_cpu, uint16_t port, unsigned ru
         0x8b,0x86,0x00,0x02,  // MOV AX,[BP+0200]
         0xf4
     };
+
     std::copy(std::begin(program), std::end(program), bus.ram() + 0x10000);
+
     cpu.setPrefetchQueue({});
     cpu.setBusCycleCapture(run_mode == 1);
     cpu.setCycleLogging(run_mode == 2);
+
     unsigned cga_waits = 0, ram_waits = 0, word_samples = 0;
     uint32_t latched_address = 0;
+
     if (run_mode == 0) {
         cpu.run_for(1000);
     }
     else {
         for (unsigned n = 0; n < 1000 && !halted(cpu); ++n) {
             // Each call recreates the adapter host, including in the middle
-            // of a converted transfer. Logging selects the other host type.
+            // of a converted transfer.
             cpu.run_for(1);
+
             if (run_mode == 2) {
                 cpu.stepToNextInstruction();
             }
+
             const auto& cycle = cpu.getBusCycle();
+
             if (cycle.ale) {
                 latched_address = cycle.address;
             }
+
             if (cycle.phase == TState::TWait) {
                 cga_waits += latched_address >= 0xb8000 && latched_address < 0xc0000;
                 ram_waits += latched_address < 0xb8000 && latched_address >= 0x100;
             }
+
             if (word_cpu && cycle.data_valid && latched_address == 0xb8000) {
                 require(!cycle.bhe && cycle.data == 0x5634, "word cycle capture preserves BHE and all 16 data bits");
                 ++word_samples;
             }
         }
     }
+
     require(halted(cpu) && cpu.getRegister(Register::AX) == 0x5634 &&
         bus.peek(0xb8000) == 0x34 && bus.peek(0xb8001) == 0x56 &&
         bus.peek(0xb8003) == 0x34 && bus.peek(0xb8004) == 0x56 &&
         bus.peek(0x200) == 0x34 && bus.peek(0x201) == 0x56,
         "CPU completes converted port/CGA words and native RAM words without a READY deadlock");
+
     unsigned io_cycles = 0, aligned_cga_cycles = 0, odd_cga_cycles = 0, ram_cycles = 0;
     const bool word_io = word_cpu && !(port & 1);
+
     for (const auto& access : bus.accesses) {
         if (access.operation == BusStatus::IoRead || access.operation == BusStatus::IoWrite) {
             ++io_cycles;
@@ -600,8 +657,10 @@ static void cpuTransfers(CpuType& cpu, bool word_cpu, uint16_t port, unsigned ru
             require(access.width == (word_cpu ? 2u : 1u), "motherboard RAM retains the CPU's native width");
         }
     }
+
     require(io_cycles == (word_io ? 2u : 4u) && aligned_cga_cycles == (word_cpu ? 2u : 4u) && odd_cga_cycles == 4 &&
         ram_cycles == (word_cpu ? 2u : 4u), "word CPUs use one aligned cycle; byte CPUs and unaligned words use two");
+
     if (run_mode == 1) {
         unsigned expected_waits = 0;
         for (const auto& access : bus.accesses) {
@@ -613,8 +672,10 @@ static void cpuTransfers(CpuType& cpu, bool word_cpu, uint16_t port, unsigned ru
                 }
             }
         }
+
         require(cga_waits == expected_waits && (!word_cpu || word_samples == 2),
             "CPU Tw count matches independently timed CGA bytes and conversion");
+
         require(ram_waits == 0, "native RAM and ROM bypass conversion waits");
     }
 }
@@ -627,16 +688,19 @@ static void necDmaCycleLog(marty::nec::GeneratedCpu::Model model, bool halted) {
     cpu.setRegister(Register::CS, 0x1000);
     const uint8_t program[] = {0x90, 0xeb, 0xfd};
     std::copy(std::begin(program), std::end(program), cpu.getBus()->ram() + 0x10000);
+
     if (halted) {
         cpu.getBus()->ram()[0x10000] = 0xf4;
         cpu.run_for(100);
         require(cpu.isHalted(), "DMA logger test starts with a halted CPU");
     }
+
     cpu.setBusCycleCapture(true);
     cpu.setCycleLogging(true);
     auto* bus = cpu.getBus();
     uint32_t cpu_address = 0, saved_cpu_address = 0;
     bool saw_dma = false, saw_restore = false, saw_dma_transfer = false;
+
     for (unsigned clock = 0; clock < 64; ++clock) {
         if (clock == 12) {
             auto* dma = bus->dmac();
@@ -649,33 +713,42 @@ static void necDmaCycleLog(marty::nec::GeneratedCpu::Model model, bool halted) {
             dma->write(0x0a, 0);
             dma->setDMARequestLine(0, true);
         }
+
         const bool dma_s3 = bus->getDMAS3(), restore = bus->getDMADelayedT2(), aen = bus->getAEN();
         const auto dma_address = dma_s3 ? bus->getDMAAddress() & 0xfffff : 0;
         const auto irqs = bus->getIRQLines();
         const auto pit = bus->pitBits();
+
         cpu.run_for(1);
+
         if (cpu.getBusCycle().phase == TState::T1) {
             cpu_address = cpu.getBusCycle().address;
         }
+
         const auto& line = cpu.getCycleLogBuffer().back().text;
+
         if (line.substr(68, 18).find('d') != std::string::npos) {
             require(aen, "NEC log does not repeat DMA transfer annotations after bus release");
             saw_dma_transfer = true;
         }
+
         require(line.substr(34, 2) == std::format("{:02X}", irqs) && line.substr(38, 1) == std::format("{:X}", pit),
             "NEC cycle log uses Intel's IRQ and PIT columns with motherboard signals");
+
         if (dma_s3) {
             saved_cpu_address = cpu_address;
             require(line.substr(2, 12) == std::format("{:05X}:{:05X}:", dma_address, dma_address),
                 "NEC cycle log displays the DMA address during takeover");
             saw_dma = true;
         }
+
         if (restore) {
             require(line.substr(2, 12) == std::format("{:05X}:{:05X}:", saved_cpu_address, saved_cpu_address),
                 "NEC cycle log restores the CPU address after DMA");
             saw_restore = true;
         }
     }
+
     require(saw_dma && saw_restore && saw_dma_transfer, "NEC log exercises DMA takeover, transfer and restoration");
 }
 
@@ -692,31 +765,37 @@ int main() {
         auto interpreted = std::make_unique<Cpu<ObservedBus>>();
         cgaInstructionFetch(*interpreted);
     }
+
     for (auto model : {Intel::Model::Intel8088, Intel::Model::Intel8086}) {
         auto cpu = std::make_unique<xtce::generated::Cpu<ObservedBus>>(model);
         cgaInstructionFetch(*cpu);
     }
+
     for (auto model : {Nec::Model::V20, Nec::Model::V30}) {
         auto cpu = std::make_unique<xtce::nec::Cpu<ObservedBus>>(model);
         cgaInstructionFetch(*cpu);
     }
+
     for (auto model : {Nec::Model::V20, Nec::Model::V30}) {
         necDmaCycleLog(model, false);
         necDmaCycleLog(model, true);
         necInterruptLock(model, 0, false);
         necInterruptLock(model, 10, true);
     }
+
     for (unsigned run_mode = 0; run_mode < 3; ++run_mode) {
         for (uint16_t port : {0x81, 0x82}) {
             auto interpreted = std::make_unique<Cpu<ObservedBus>>();
             cpuTransfers(*interpreted, false, port, run_mode);
             auto interpreted8086 = std::make_unique<Cpu<ObservedBus, uint16_t, 6>>();
             cpuTransfers(*interpreted8086, true, port, run_mode);
+
             for (auto model : {Intel::Model::Intel8088, Intel::Model::Intel8086}) {
                 auto cpu = std::make_unique<xtce::generated::Cpu<ObservedBus>>(model);
                 cpuTransfers(*cpu, model == Intel::Model::Intel8086, port, run_mode);
                 require(cpu->model() == model, "Intel model survives reset");
             }
+
             for (auto model : {Nec::Model::V20, Nec::Model::V30}) {
                 auto cpu = std::make_unique<xtce::nec::Cpu<ObservedBus>>(model);
                 cpuTransfers(*cpu, model == Nec::Model::V30, port, run_mode);

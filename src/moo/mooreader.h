@@ -258,12 +258,13 @@ public:
             uint8_t bhe : 1; // 80286/80386 only
             uint8_t ready : 1;
             uint8_t lock : 1;
-            uint8_t intr : 1;
-            uint8_t nmi : 1;
-            uint8_t  : 2;
+            uint8_t intr : 1; // MOO 1.2, active-high
+            uint8_t nmi : 1; // MOO 1.2, raw pin level
+            uint8_t busy : 1; // MOO 1.2, raw pin level for WAIT tests
+            uint8_t  : 1; // unused bit
 
             BitField0() :
-                ale(0), bhe(0), ready(0), lock(0), intr(0), nmi(0) {
+                ale(0), bhe(0), ready(0), lock(0), intr(0), nmi(0), busy(0) {
             }
 
             BitField0(const uint8_t data) {
@@ -292,7 +293,7 @@ public:
         uint8_t io_status;
         BitField1 pin_bitfield1;
         uint16_t data_bus;
-        uint8_t bus_status;
+        uint8_t bus_status; // On 8088/8086/V20/V30, bits 0-2 always give S0-S2.
         uint8_t t_state;
         uint8_t queue_op_status;
         uint8_t queue_byte_read;
@@ -496,7 +497,7 @@ public:
             case CPUV20:
             case CPUV30:
             {
-                const char* names[] = {"INTA", "IOR", "IOW", "MEMR", "MEMW", "HALT", "CODE", "PASV"};
+                const char* names[] = {"INTA", "IOR", "IOW", "HALT", "CODE", "MEMR", "MEMW", "PASV"};
                 if (status < 8)
                     return names[status];
                 break;
@@ -788,6 +789,10 @@ private:
         const uint32_t count = Read<uint32_t>();
         std::vector<Cycle> cycles;
         cycles.reserve(count);
+        const bool legacy_bus_status = mooheader_.GetVersionU16() < 0x0102 &&
+            (mooheader_.cpu_type == CPU8088 || mooheader_.cpu_type == CPU8086 ||
+             mooheader_.cpu_type == CPUV20 || mooheader_.cpu_type == CPUV30);
+        static const uint8_t legacy_to_pins[] = {0, 1, 2, 5, 6, 3, 4, 7};
 
         for (uint32_t i = 0; i < count; i++) {
             Cycle cycle;
@@ -799,6 +804,9 @@ private:
             cycle.pin_bitfield1 = Read<uint8_t>();
             cycle.data_bus = Read<uint16_t>();
             cycle.bus_status = Read<uint8_t>();
+            if (legacy_bus_status) {
+                cycle.bus_status = (cycle.bus_status & 0xF8) | legacy_to_pins[cycle.bus_status & 7];
+            }
             cycle.t_state = Read<uint8_t>();
             cycle.queue_op_status = Read<uint8_t>();
             cycle.queue_byte_read = Read<uint8_t>();
@@ -874,12 +882,17 @@ private:
         mooheader_.test_count = Read<uint32_t>();
 
         mooheader_.cpu_name = std::string(8, ' ');
-        if (mooheader_.version_major == 1 && mooheader_.version_minor <= 2) {
+        if (mooheader_.GetVersionU16() == 0x0100) {
+            // MOO version 1.0
+            ReadBytes(&mooheader_.cpu_name[0], 4);
+        }
+        else if (mooheader_.GetVersionU16() == 0x0101 || mooheader_.GetVersionU16() == 0x0102) {
+            // MOO version 1.1/1.2
             ReadBytes(&mooheader_.cpu_name[0], 4);
         }
         else {
             std::stringstream err;
-            err << "Unsupported MOO version: " << unsigned(mooheader_.version_major) << "." << unsigned(mooheader_.version_minor);
+            err << "Unsupported MOO version: " << mooheader_.version_major << "." << mooheader_.version_minor;
             throw std::runtime_error(err.str());
         }
 

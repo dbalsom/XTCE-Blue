@@ -109,7 +109,7 @@ bool TestRunner::runTestFile(const std::filesystem::path& filepath, size_t max_t
     std::cout << "========================================\n";
     const auto header = reader.GetHeader();
     const auto version = header.GetVersion();
-    intel_v2_capture_ = header.cpu_type == Moo::Reader::CPU8086 && header.GetVersionU16() >= 0x0102;
+    replay_capture_ = header.GetVersionU16() >= 0x0102;
     std::cout << "Version: " << static_cast<int>(version.first) << "." << static_cast<int>(version.second) << "\n";
     std::cout << "CPU: " << header.cpu_name << "\n";
     std::cout << "Test Count: " << header.test_count << "\n";
@@ -139,7 +139,7 @@ bool TestRunner::runCases(Moo::Reader& reader, const std::filesystem::path& file
     CpuType cpu = [&]() {
         if constexpr (std::is_same_v<CpuType, NecCpu>) {
             using Model = marty::nec::GeneratedCpu::Model;
-            return CpuType(selection_.model == CpuModel::NecV30 ? Model::V30 : Model::V20, true);
+            return CpuType(selection_.model == CpuModel::NecV30 ? Model::V30 : Model::V20, !replay_capture_);
         } else if constexpr (std::is_same_v<CpuType, xtce::generated::Cpu<SstBus>>) {
             using Model = marty::intel::GeneratedCpu::Model;
             return CpuType(selection_.model == CpuModel::Intel8086 ? Model::Intel8086 : Model::Intel8088);
@@ -164,15 +164,16 @@ bool TestRunner::runCases(Moo::Reader& reader, const std::filesystem::path& file
     return file_ok;
 }
 
-// Empty-queue v2 captures start at the first code fetch. Prefetched captures
+// Empty-queue captures start at the first code fetch. Prefetched captures
 // start at the first QS pulse. Count opcode/prefix pulses to include setup
 // instructions and the trailing NOPs used to expose delayed interrupts.
 template<class CpuType>
-static SingleStepResult run8086Capture(CpuType& cpu, const Moo::Reader::Test& test, std::vector<CpuBusCycle>& trace) {
+static SingleStepResult replayCapture(CpuType& cpu, const Moo::Reader::Test& test, std::vector<CpuBusCycle>& trace) {
     const auto& cycles = test.cycles;
     auto remaining = std::ranges::count(cycles, 1, &Moo::Reader::Cycle::queue_op_status);
     const bool prefetched = !test.init_state.queue.bytes.empty();
     const int limit = static_cast<int>(cycles.size()) + 256;
+    cpu.setBusyLine(cycles.front().pin_bitfield0.busy);
     for (int clock = 1; clock <= limit; ++clock) {
         cpu.run_for(1);
         const auto& pins = cpu.getBusCycle();
@@ -181,7 +182,9 @@ static SingleStepResult run8086Capture(CpuType& cpu, const Moo::Reader::Test& te
             continue;
         }
         if (first && remaining-- == 0) {
-            cpu.finishEuWriteback();
+            if constexpr (requires { cpu.finishEuWriteback(); }) {
+                cpu.finishEuWriteback();
+            }
             return {clock, true, static_cast<int>(trace.size())};
         }
         const auto i = trace.size();
@@ -189,13 +192,14 @@ static SingleStepResult run8086Capture(CpuType& cpu, const Moo::Reader::Test& te
         if (i < cycles.size()) {
             cpu.getBus()->irq = cycles[i].pin_bitfield0.intr;
             cpu.setNmiLine(cycles[i].pin_bitfield0.nmi);
+            cpu.setBusyLine(cycles[i].pin_bitfield0.busy);
         }
     }
     return {limit, false, static_cast<int>(trace.size())};
 }
 
 template<class CpuType>
-static SingleStepResult executeSstCase(CpuType& cpu, const Moo::Reader::Test& test, bool intel_v2_capture,
+static SingleStepResult executeSstCase(CpuType& cpu, const Moo::Reader::Test& test, bool replay_capture,
                                        bool logging, std::vector<CpuBusCycle>& trace) {
     cpu.reset();
     cpu.getBus()->reset();
@@ -210,9 +214,8 @@ static SingleStepResult executeSstCase(CpuType& cpu, const Moo::Reader::Test& te
         cpu.getBus()->ram()[address & 0xfffff] = value;
     }
 
-    const auto prefetched = std::min(test.bytes.size(), test.init_state.queue.bytes.size());
-
-    if (!intel_v2_capture) {
+    if (!replay_capture || test.cycles.empty()) {
+        const auto prefetched = std::min(test.bytes.size(), test.init_state.queue.bytes.size());
         cpu.getBus()->setInstructionFetchBytes(test.bytes.size() - prefetched);
         if constexpr (!std::is_same_v<CpuType, Cpu<SstBus>>) {
             cpu.getBus()->setInstructionStream(test.bytes, prefetched);
@@ -229,10 +232,8 @@ static SingleStepResult executeSstCase(CpuType& cpu, const Moo::Reader::Test& te
     trace.clear();
     trace.reserve(test.cycles.size());
 
-    if constexpr (std::is_same_v<CpuType, xtce::generated::Cpu<SstBus>> || std::is_same_v<CpuType, Cpu<SstBus, uint16_t, 6>>) {
-        if (intel_v2_capture && !test.cycles.empty()) {
-            return run8086Capture(cpu, test, trace);
-        }
+    if (replay_capture && !test.cycles.empty()) {
+        return replayCapture(cpu, test, trace);
     }
     return runSingleStepObserved(cpu, test.bytes.size(), [&](int) { trace.push_back(cpu.getBusCycle()); });
 }
@@ -244,10 +245,10 @@ bool TestRunner::runTest(CpuType& cpu, const Moo::Reader::Test& test, const std:
     ++summary.total;
     const bool save_detail = summary.details_saved < 3;
     std::vector<CpuBusCycle> trace;
-    const auto step = executeSstCase(cpu, test, intel_v2_capture_, false, trace);
+    const auto step = executeSstCase(cpu, test, replay_capture_, false, trace);
 
     const bool word_bus = selection_.model == CpuModel::NecV30 || selection_.model == CpuModel::Intel8086;
-    auto [timing, bus, queue] = compareSstTrace(test.cycles, trace, word_bus, intel_v2_capture_);
+    auto [timing, bus, queue] = compareSstTrace(test.cycles, trace, word_bus, replay_capture_);
     if (test.cycles.empty()) {
         timing = "SST has no cycle trace to validate";
     }
@@ -256,7 +257,7 @@ bool TestRunner::runTest(CpuType& cpu, const Moo::Reader::Test& test, const std:
         bus.clear();
         queue.clear();
     }
-    const auto accesses = compareSstAccesses(test.cycles, cpu.getBus()->accesses, word_bus, intel_v2_capture_);
+    const auto accesses = compareSstAccesses(test.cycles, cpu.getBus()->accesses, word_bus);
     if (!accesses.empty()) { bus = accesses; }
 
     bool reg_failed = false;
@@ -340,7 +341,7 @@ bool TestRunner::runTest(CpuType& cpu, const Moo::Reader::Test& test, const std:
         total_flag_failed_ += flag_failed;
 
         if (save_detail) {
-            executeSstCase(cpu, test, intel_v2_capture_, true, trace);
+            executeSstCase(cpu, test, replay_capture_, true, trace);
             FailureDetail detail{};
             detail.file = fname;
             detail.test_index = test.index;

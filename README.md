@@ -101,6 +101,7 @@ For the Intel 8086 v2 corpus, select either 8086 core and point the runner at
 ```sh
 xtce-blue --cpu-model 8086 run-tests --test-path /path/to/8086/v2 --test-mode cycles --test-max 0
 xtce-blue --cpu-model 8086 run-tests --test-path /path/to/8086/v2_undefined --test-mode cycles --test-max 0
+xtce-blue --cpu-model v30 run-tests --test-path /path/to/v30/v1 --test-mode cycles --test-max 0
 ```
 
 ## Floppy Image mounting

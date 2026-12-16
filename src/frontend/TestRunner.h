@@ -30,7 +30,7 @@ public:
         if (mode != "auto" && mode != "architecture" && mode != "cycles") {
             throw std::invalid_argument("Test mode must be auto, architecture or cycles");
         }
-        cycle_validation_ = mode == "cycles" || (mode == "auto" && cpuFamily(selection.model) == CpuFamily::Intel);
+        cycle_validation_ = mode == "cycles" || (mode == "auto" && selection.model != CpuModel::NecV20);
     }
 
     // Collect .MOO and .MOO.gz files, skipping the instruction-timed interrupt suite.
@@ -97,7 +97,7 @@ public:
 private:
     CpuSelection selection_;
     bool cycle_validation_ = true;
-    bool intel_v2_capture_ = false;
+    bool replay_capture_ = false;
     using NecCpu = xtce::nec::Cpu<SstBus>;
     bool runTestFile(const std::filesystem::path& filepath, size_t max_tests = 0);
     template<class CpuType> bool runTest(CpuType& cpu, const Moo::Reader::Test& test, const std::string& filename);
