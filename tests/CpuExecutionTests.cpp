@@ -32,6 +32,16 @@ static void initialize(Core& cpu, std::initializer_list<uint8_t> program) {
 }
 
 template<class Core>
+static void dasAfterWordAdd(Core& cpu) {
+    initialize(cpu, {0x01, 0xc0, 0x2f, 0xf4}); // ADD AX,AX; DAS; HLT
+    cpu.setRegister(Register::AX, 0x0a30);
+    cpu.run_for(100);
+    // ADD leaves a nonzero tmpaH. AL=60h and both adjustment flags are clear.
+    require(cpu.getRegister(Register::AX) == 0x1460, "DAS must ignore tmpaH left by ADD");
+    require((cpu.getRegister(Register::FLAGS) & 0x0011) == 0, "DAS must leave CF and AF clear");
+}
+
+template<class Core>
 static void jumpThroughByteRegister(Core& cpu) {
     // Undefined FE /4 exposes the whole register operand as the jump target.
     for (const uint8_t modrm : {0xe0, 0xe4}) { // JMP AL, JMP AH
@@ -600,6 +610,10 @@ int main() {
     xtce::generated::Cpu<SstBus> generated8088;
     Cpu<SstBus, uint16_t, 6> interpreted8086;
     xtce::generated::Cpu<SstBus> generated8086(marty::intel::GeneratedCpu::Model::Intel8086);
+    dasAfterWordAdd(interpreted8088);
+    dasAfterWordAdd(generated8088);
+    dasAfterWordAdd(interpreted8086);
+    dasAfterWordAdd(generated8086);
     jumpThroughByteRegister(interpreted8086);
     jumpThroughByteRegister(generated8086);
     jumpThroughByteRegister(interpreted8088);
