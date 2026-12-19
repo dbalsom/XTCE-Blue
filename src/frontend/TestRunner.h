@@ -15,6 +15,7 @@
 
 #include <zlib.h>
 
+#include "SingleStep.h"
 #include "interpreted_808X/Cpu.h"
 #include "CpuSelection.h"
 #include "generated_808X/Cpu.h"
@@ -33,15 +34,12 @@ public:
         cycle_validation_ = mode == "cycles" || (mode == "auto" && selection.model != CpuModel::NecV20);
     }
 
-    // Collect .MOO and .MOO.gz files, skipping the instruction-timed interrupt suite.
-    void addFiles(const std::filesystem::path& path, int first_opcode = -1, int last_opcode = 255) {
+    // Collect .MOO and .MOO.gz files. Instruction-timed interrupts are opt-in.
+    void addFiles(const std::filesystem::path& path, int first_opcode = -1, int last_opcode = 255,
+                  bool include_tin_instruction = false) {
         namespace fs = std::filesystem;
         const fs::path p = fs::absolute(path);
-        const auto isInstructionTimed = [](const fs::path& component) {
-            return std::ranges::equal(component.u8string(), std::string_view{"tin_instruction"}, {},
-                                      [](unsigned char c) { return std::tolower(c); });
-        };
-        if (!fs::exists(p) || std::ranges::any_of(p.lexically_normal(), isInstructionTimed)) {
+        if (!fs::exists(p) || (!include_tin_instruction && std::ranges::any_of(p.lexically_normal(), isInstructionTimed))) {
             return;
         }
 
@@ -77,7 +75,7 @@ public:
                 if (it->is_regular_file()) {
                     add(it->path());
                 }
-                else if (isInstructionTimed(it->path().filename())) {
+                else if (!include_tin_instruction && isInstructionTimed(it->path().filename())) {
                     it.disable_recursion_pending();
                 }
             }
@@ -95,11 +93,20 @@ public:
     const std::vector<std::filesystem::path>& files() const { return files_; }
 
 private:
+    static bool isInstructionTimed(const std::filesystem::path& component) {
+        return std::ranges::equal(component.u8string(), std::string_view{"tin_instruction"}, {},
+                                  [](unsigned char c) { return std::tolower(c); });
+    }
+
     CpuSelection selection_;
     bool cycle_validation_ = true;
     bool replay_capture_ = false;
+    bool interrupts_at_entry_ = false;
     using NecCpu = xtce::nec::Cpu<SstBus>;
     bool runTestFile(const std::filesystem::path& filepath, size_t max_tests = 0);
+    template<class CpuType>
+    SingleStepResult executeSstCase(CpuType& cpu, const Moo::Reader::Test& test, bool logging,
+                                    std::vector<CpuBusCycle>& trace) const;
     template<class CpuType> bool runTest(CpuType& cpu, const Moo::Reader::Test& test, const std::string& filename);
     template<class CpuType> bool runCases(Moo::Reader& reader, const std::filesystem::path& filepath, size_t max_tests);
 

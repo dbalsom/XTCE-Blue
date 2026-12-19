@@ -434,7 +434,6 @@ public:
 
         prefetch_head_ = prefetch_count_ = 0;
         pending_prefetch_bytes_ = prefetch_publish_delay_ = 0;
-        fetch_blocked_ = fetch_restart_pending_ = false;
         pfp_ = r[IP];
 
         for (size_t n = 0; n < count; ++n) {
@@ -494,27 +493,20 @@ public:
         prefetch_head_ = (prefetch_head_ + 1) % prefetch_queue_.size();
         --prefetch_count_;
 
-        if (isV30()) {
-            // Refilling a full word queue normally starts two clocks after the QS pulse
-            // that frees the required slot. Microcode reports its read a clock later.
-            const unsigned reserved =
-                t_state_ != TState::TIdle && bus_prefetch_ && bus_generation_ == fetch_generation_ ? bus_bytes_ : 0;
-            const unsigned used = prefetch_count_ + pending_prefetch_bytes_ + reserved;
-            if (used + transferWidth(pfp_ + reserved) == queueCapacity()) {
-                prefetch_start_delay_ = std::max(prefetch_start_delay_, delayed_status ? 2u : 1u);
-                // The BIU has already advanced to T4 when microcode reads during T3.
-                // The read appears on QS at T4, so restart refill when this fetch completes.
-                if (delayed_status && reserved && t_state_ == TState::T4) {
-                    fetch_restart_pending_ = true;
-                }
-            }
-        }
-        else if (fetch_blocked_) {
-            fetch_blocked_ = false;
-            // A fetch already in flight reserves its queue slot. If that made
-            // the queue full, restart arbitration after that fetch completes.
-            fetch_restart_pending_ = t_state_ != TState::TIdle && bus_prefetch_;
-            prefetch_start_delay_ = prefetch_publish_delay_ ? prefetch_publish_delay_ + 1 : 2;
+        // Count bytes already in the queue, those crossing from the BIU, and
+        // the fetch in flight. Restart only on the read that frees a transfer.
+        const unsigned reserved =
+            t_state_ != TState::TIdle && bus_prefetch_ && bus_generation_ == fetch_generation_ ? bus_bytes_ : 0;
+        if (prefetch_count_ + pending_prefetch_bytes_ + reserved == prefetchLimit(pfp_ + reserved)) {
+            // QS through T3 permits a back-to-back fetch. A microcode read
+            // during T3 appears at T4, so it must wait for publication too.
+            // The BIU has already advanced to the next T-state here.
+            const bool qs_at_t4 = delayed_status && reserved && t_state_ == TState::T4;
+            const unsigned publish_delay = qs_at_t4 ? 1 + PREFETCH_PUBLISH_CLOCKS : prefetch_publish_delay_;
+            const unsigned qs_delay = delayed_status ? 1 : 0;
+            // Arbitration samples the delay before decrementing it.
+            const unsigned refill_delay = std::max(qs_delay, publish_delay) + 1;
+            prefetch_start_delay_ = std::max(prefetch_start_delay_, refill_delay);
         }
 
         // Advance PC as the EU consumes an instruction byte.
@@ -604,12 +596,12 @@ public:
     void flushPrefetch(bool from_operand = false, bool from_alu = false, bool end_asserted = true) {
         const bool needs_suspend = !suspend_delay_ && !prefetch_suspended_;
         const bool posted = !end_asserted && !from_operand;
-        // INTR starts with a bus request. If FLUSH must issue its own SUSP,
-        // it keeps the BIU until the redirect. Trap and NMI start with EU work.
+        // An idle BIU can redirect before INTA. When draining an old fetch,
+        // interrupt entry can post INTA while FLUSH is still pending.
+        const bool fetching = t_state_ != TState::TIdle && bus_prefetch_;
         const bool overlap_interrupt = end_asserted && !from_operand && boundaryHasInterrupt() &&
-            !(needs_suspend && boundary_interrupt_ == InterruptEntry::Intr);
-        const bool wait_for_suspend =
-            !needs_suspend && overlap_interrupt && (suspend_delay_ || (t_state_ != TState::TIdle && bus_prefetch_));
+            (!needs_suspend || fetching || boundary_interrupt_ != InterruptEntry::Intr);
+        const bool wait_for_suspend = !needs_suspend && overlap_interrupt && (suspend_delay_ || fetching);
         if (needs_suspend || posted || wait_for_suspend) {
             if (needs_suspend) {
                 suspendPrefetch();
@@ -647,7 +639,6 @@ public:
         cs_transfer_pending_ = false;
         prefetch_head_ = prefetch_count_ = 0;
         pending_prefetch_bytes_ = prefetch_publish_delay_ = 0;
-        fetch_blocked_ = fetch_restart_pending_ = false;
         pfp_ = target;
         ++fetch_generation_;
         prefetch_suspended_ = false;
@@ -1122,17 +1113,19 @@ private:
             latchOprFromRead();
         }
 
+        const bool acknowledging = request_pending_ && active_request_.inta;
         if (flush_wait_ != FlushWait::None) {
             sampleFlushInterrupt(endRequested);
             if (flush_delay_) {
                 --flush_delay_;
             }
-            // Finish the old fetch through T4. If MW has missed the adjacent
-            // transfer boundary, retain its two-clock arbitration interval.
+            // INTA overlapping the old fetch holds FLUSH through both idle clocks
+            // after T4. MW only needs the wait if it missed the adjacent transfer.
             const bool arbitrate = flush_wait_ != FlushWait::Suspend;
             const bool idle_reset = flush_wait_ == FlushWait::PostedIdle && bus_idle_clocks_;
-            if ((!flush_delay_ || idle_reset) && !(t_state_ != TState::TIdle && bus_prefetch_) &&
-                !(arbitrate && request_pending_ && bus_idle_clocks_ == 1)) {
+            const bool wait_for_bus = acknowledging ? bus_idle_clocks_ < 2
+                                                    : arbitrate && request_pending_ && bus_idle_clocks_ == 1;
+            if ((!flush_delay_ || idle_reset) && !(t_state_ != TState::TIdle && bus_prefetch_) && !wait_for_bus) {
                 flush_wait_ = FlushWait::None;
                 completePrefetchFlush(flush_ip_, flush_from_operand_, flush_from_alu_);
                 if (arbitrate) {
@@ -1141,11 +1134,13 @@ private:
                     prefetch_start_delay_ =
                         std::max<unsigned>({prefetch_start_delay_, flush_delay_, flush_from_alu_ ? 1u : 0u});
                 }
-                if (suspend_after_flush_) {
-                    suspendPrefetch();
-                    suspend_after_flush_ = false;
-                }
             }
+        }
+        // If INTA won arbitration, its SUSP follows the acknowledge transfer.
+        // One redirected fetch can start as the BIU accepts the suspension.
+        if (suspend_after_flush_ && flush_wait_ == FlushWait::None && !acknowledging) {
+            suspendPrefetch();
+            suspend_after_flush_ = false;
         }
 
         if (!instructionDone && !halted_ && !executionStopped() && !defer_entry_microcode) {
@@ -1277,10 +1272,10 @@ private:
     uint16_t displacement_ = 0, effective_address_ = 0, pfp_ = 0;
     unsigned prefetch_start_delay_ = 0, fetch_generation_ = 0, bus_generation_ = 0;
     unsigned suspend_delay_ = 0;
-    bool fetch_blocked_ = false;
-    bool fetch_restart_pending_ = false;
     bool write_waited_ = false;
+    bool write_lookahead_ = false;
     bool group_decode_delay_ = false;
+    static constexpr unsigned PREFETCH_PUBLISH_CLOCKS = 2;
     uint16_t pending_prefetch_data_ = 0;
     uint8_t pending_prefetch_bytes_ = 0, prefetch_publish_delay_ = 0;
     uint16_t next_micro_address_ = 0, last_micro_address_ = 0xffff;
@@ -1589,7 +1584,11 @@ private:
     }
 
     bool haltWakeReady() {
-        sampleHaltWake(false);
+        // TF already scheduled a wake at decode. A later INTR must not
+        // restart prefetch during those two clocks.
+        if (!trap_pending_) {
+            sampleHaltWake(false);
+        }
         if (!halt_wake_clock_ || clocks < *halt_wake_clock_) {
             return false;
         }
@@ -1680,8 +1679,10 @@ private:
     }
 
     InterruptEntry boundaryInterrupt(bool trap) const {
-        if (halted_) {
-            return selectInterrupt(nmi_pending_, intr_line_, trap);
+        // Only standby samples live pins. A trapping HLT uses the normal
+        // instruction boundary, including its earlier NMI sample.
+        if (halted_ && !trap) {
+            return selectInterrupt(nmi_pending_, intr_line_, false);
         }
         return boundary_interrupt_ ? *boundary_interrupt_ : selectInterrupt(nmi_at_retirement_, intr_sampled_, trap);
     }
@@ -1955,6 +1956,9 @@ private:
             return;
         }
 
+        // An F wait on a write can expose the next sequential microinstruction
+        // to the BIU. A CALL uses that overlap to select its target instead.
+        write_lookahead_ = write_waited_ && next_micro_address_ == microAddress + 1;
         ++microSteps;
         microAddress = next_micro_address_ & 0x7fff;
 
@@ -2037,10 +2041,12 @@ private:
     // Begin a bus request
     void beginRequest(const BiuRequest& request, unsigned delay) {
         active_request_ = request;
-        // An already selected prefetch can start while the EU request
-        // is dispatched to the BIU.
+        // Normally an already selected fetch can start during dispatch.
+        // A sequential MW visible at the preceding write's T3 reserves
+        // that slot immediately, without shortening address setup.
+        const bool reserve_early = request.write && request_write_accepted_ && write_lookahead_;
         request_delay_ = delay;
-        request_reserve_delay_ = delay ? delay - 1 : 0;
+        request_reserve_delay_ = delay && !reserve_early ? delay - 1 : delay;
         request_write_accepted_ = false;
         request_bytes_completed_ = 0;
         request_read_data_ = 0;
@@ -2096,10 +2102,6 @@ private:
         const bool fetch_ready = prefetch_start_delay_ == 0;
         if (prefetch_start_delay_) {
             --prefetch_start_delay_;
-        }
-        const unsigned fetch_reserved = t_state_ >= TState::T3 && bus_prefetch_ ? bus_bytes_ : 0;
-        if (!isV30() && fetch_ready && prefetch_count_ + pending_prefetch_bytes_ + fetch_reserved == queueCapacity()) {
-            fetch_blocked_ = true;
         }
         if (request_queued_ && queued_request_delay_) {
             --queued_request_delay_;
@@ -2247,14 +2249,13 @@ private:
         return isV30() && !(address & 1) && bytes >= 2 ? 2 : 1;
     }
 
+    // Maximum occupancy that leaves room for the next transfer. The V20
+    // needs one free byte, the V30 two unless fetching at an odd address.
+    size_t prefetchLimit(unsigned address) const { return queueCapacity() - transferWidth(address); }
+
     void startBusCycle(bool fetch_ready, unsigned request_delay) {
         const bool request_ready = request_delay == 0;
-        // After a write, a pending write takes priority over refilling the
-        // last queue slot even before its address pipeline has completed.
-        const bool request_reserved = request_pending_ &&
-            (request_delay <= request_reserve_delay_ ||
-             (active_request_.write && bus_write_ && !bus_prefetch_ &&
-              prefetch_count_ + pending_prefetch_bytes_ >= queueCapacity() - 1));
+        const bool request_reserved = request_pending_ && request_delay <= request_reserve_delay_;
 
         if (request_pending_ && request_ready && bus_idle_clocks_ != 1) {
             // EU request pending, initiate bus cycle for it
@@ -2270,8 +2271,7 @@ private:
             t_state_ = TState::T1;
         }
         else if (fetch_ready && !prefetch_suspended_ && !request_reserved &&
-                 prefetch_count_ + pending_prefetch_bytes_ + transferWidth(pfp_) <= queueCapacity() &&
-                 !eaReservesBus()) {
+                 prefetch_count_ + pending_prefetch_bytes_ <= prefetchLimit(pfp_) && !eaReservesBus()) {
             // Prefetch qualified, initiate prefetch bus cycle
             bus_prefetch_ = true;
             bus_write_ = bus_io_ = bus_inta_ = false;
@@ -2309,12 +2309,8 @@ private:
             if (bus_generation_ == fetch_generation_) {
                 pending_prefetch_data_ = bus_value_;
                 pending_prefetch_bytes_ = bus_bytes_;
-                prefetch_publish_delay_ = 2;
+                prefetch_publish_delay_ = PREFETCH_PUBLISH_CLOCKS;
                 pfp_ += bus_bytes_;
-                if (fetch_restart_pending_) {
-                    fetch_restart_pending_ = false;
-                    prefetch_start_delay_ = 3;
-                }
             }
         }
         else {

@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Daniel Balsom
 #include <format>
 
-#include "SingleStep.h"
 #include "SstComparison.h"
 #include "TestRunner.h"
 
@@ -110,6 +109,9 @@ bool TestRunner::runTestFile(const std::filesystem::path& filepath, size_t max_t
     const auto header = reader.GetHeader();
     const auto version = header.GetVersion();
     replay_capture_ = header.GetVersionU16() >= 0x0102;
+    // V30 tin_instruction starts with any initially high INTR/NMI already pending.
+    // The V20 v2 mirror applies those same levels after the recorded clock.
+    interrupts_at_entry_ = selection_.model == CpuModel::NecV30 && std::ranges::any_of(filepath, isInstructionTimed);
     std::cout << "Version: " << static_cast<int>(version.first) << "." << static_cast<int>(version.second) << "\n";
     std::cout << "CPU: " << header.cpu_name << "\n";
     std::cout << "Test Count: " << header.test_count << "\n";
@@ -199,8 +201,8 @@ static SingleStepResult replayCapture(CpuType& cpu, const Moo::Reader::Test& tes
 }
 
 template<class CpuType>
-static SingleStepResult executeSstCase(CpuType& cpu, const Moo::Reader::Test& test, bool replay_capture,
-                                       bool logging, std::vector<CpuBusCycle>& trace) {
+SingleStepResult TestRunner::executeSstCase(CpuType& cpu, const Moo::Reader::Test& test, bool logging,
+                                            std::vector<CpuBusCycle>& trace) const {
     cpu.reset();
     cpu.getBus()->reset();
 
@@ -214,7 +216,7 @@ static SingleStepResult executeSstCase(CpuType& cpu, const Moo::Reader::Test& te
         cpu.getBus()->ram()[address & 0xfffff] = value;
     }
 
-    if (!replay_capture || test.cycles.empty()) {
+    if (!replay_capture_ || test.cycles.empty()) {
         const auto prefetched = std::min(test.bytes.size(), test.init_state.queue.bytes.size());
         cpu.getBus()->setInstructionFetchBytes(test.bytes.size() - prefetched);
         if constexpr (!std::is_same_v<CpuType, Cpu<SstBus>>) {
@@ -232,7 +234,12 @@ static SingleStepResult executeSstCase(CpuType& cpu, const Moo::Reader::Test& te
     trace.clear();
     trace.reserve(test.cycles.size());
 
-    if (replay_capture && !test.cycles.empty()) {
+    if (replay_capture_ && !test.cycles.empty()) {
+        if (interrupts_at_entry_) {
+            const auto& inputs = test.cycles.front().pin_bitfield0;
+            cpu.getBus()->irq = inputs.intr;
+            cpu.setNmiLine(inputs.nmi);
+        }
         return replayCapture(cpu, test, trace);
     }
     return runSingleStepObserved(cpu, test.bytes.size(), [&](int) { trace.push_back(cpu.getBusCycle()); });
@@ -245,7 +252,7 @@ bool TestRunner::runTest(CpuType& cpu, const Moo::Reader::Test& test, const std:
     ++summary.total;
     const bool save_detail = summary.details_saved < 3;
     std::vector<CpuBusCycle> trace;
-    const auto step = executeSstCase(cpu, test, replay_capture_, false, trace);
+    const auto step = executeSstCase(cpu, test, false, trace);
 
     const bool word_bus = selection_.model == CpuModel::NecV30 || selection_.model == CpuModel::Intel8086;
     auto [timing, bus, queue] = compareSstTrace(test.cycles, trace, word_bus, replay_capture_);
@@ -341,7 +348,7 @@ bool TestRunner::runTest(CpuType& cpu, const Moo::Reader::Test& test, const std:
         total_flag_failed_ += flag_failed;
 
         if (save_detail) {
-            executeSstCase(cpu, test, replay_capture_, true, trace);
+            executeSstCase(cpu, test, true, trace);
             FailureDetail detail{};
             detail.file = fname;
             detail.test_index = test.index;

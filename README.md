@@ -94,7 +94,9 @@ SingleStepTest CPU test suites, 100%, for every cycle trace, including all undef
 You can run a SST suite with `run-tests --test-path <file-or-directory> --test-max 0`.
 For every CPU core, `--test-mode architecture` checks registers, all FLAGS bits,
 final RAM, and the ordered memory and I/O accesses. `--test-mode cycles` also
-checks clock timing and bus/queue signals.
+checks clock timing and bus/queue signals. The V20, V30 and 8086 runners replay
+MOO 1.2 captures through the recorded instruction boundaries, including
+multi-instruction sequences and cycle-timed interrupt inputs.
 
 For the Intel 8086 v2 corpus, select either 8086 core and point the runner at
 `v2` or `v2_undefined`.
@@ -102,8 +104,26 @@ For the Intel 8086 v2 corpus, select either 8086 core and point the runner at
 ```sh
 xtce-blue --cpu-model 8086 run-tests --test-path /path/to/8086/v2 --test-mode cycles --test-max 0
 xtce-blue --cpu-model 8086 run-tests --test-path /path/to/8086/v2_undefined --test-mode cycles --test-max 0
-xtce-blue --cpu-model v30 run-tests --test-path /path/to/v30/v1 --test-mode cycles --test-max 0
+xtce-blue --cpu-model v30 run-tests --test-path /path/to/v30/v1/full --test-mode cycles --test-max 0
 ```
+
+### Optional NEC minimal suites in CTest
+
+With `XTCE_BUILD_TESTS=ON`, set either or both paths to the local `minimal`
+directories for V20 v2 and V30 v1. Leave a path empty to omit that test.
+The standalone tests need no SST files.
+
+```sh
+cmake -S . -B build -DXTCE_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release \
+  -DXTCE_V20_SST_MINIMAL_DIR=/path/to/v20/v2/minimal \
+  -DXTCE_V30_SST_MINIMAL_DIR=/path/to/v30/v1/minimal
+cmake --build build --config Release --target xtce-blue
+ctest --test-dir build -C Release -L sst --output-on-failure
+```
+
+`sst_v20_minimal` and `sst_v30_minimal` run every case in cycle mode. They pass
+`--include-tin-instruction` to include the instruction-timed interrupt captures
+that `run-tests` skips by default. Each test fails if the runner reports any mismatch.
 
 ## Floppy Image mounting
 
