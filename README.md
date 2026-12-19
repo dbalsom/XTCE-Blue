@@ -9,7 +9,7 @@ It eventually incorporated [my own microcode disassembly]([https://github.com/db
 
 XTCE-Blue integrates several device implementations ported from [MartyPC](https://github.com/dbalsom/martypc), including its precise, overscan-aware CGA emulation.
 
-XTCE-Blue is the only other PC emulator besides MartyPC that can run the final 'lake' effect in the demo [Area 5150](https://www.pouet.net/prod.php?which=91938).
+XTCE-Blue is one of the very few PC emulators that can run the final 'lake' effect in the demo [Area 5150](https://www.pouet.net/prod.php?which=91938).
 
 ![8088mph_01](/images/8088mph_01.png)
 ![area5150_01](/images/lake_effect_01.png)
@@ -57,6 +57,7 @@ Currently, XTCE-Blue has emulation of the following devices:
  - Intel 8237 Programmable DMA Controller
  - IBM Color Graphics Adapter
  - IBM Floppy Disk Controller (NEC u765) 
+ - XT-IDE revision 2 controller with two ATA PIO drives
  - IBM Model F Keyboard
 
 What it is currently lacking:
@@ -112,10 +113,32 @@ Use `--floppy0` to mount a raw floppy image in drive A: before booting:
 xtce-blue --cpu-core generated --cpu-model v20 --floppy0 "path/to/Disk01.img"
 ```
 
-## Known issues
+## Hard disk image mounting
 
- - Some glitches in Area 5150
- - Microsoft Flight Simulator 1.0 fails to load
+Use `--hdd0` and optionally `--hdd1` to mount fixed VHD images as the XTIDE
+primary and secondary drive before booting:
+
+```
+xtce-blue --hdd0 "path/to/dos.vhd"
+xtce-blue --cpu-model v20 --hdd0 "dos.vhd" --hdd1 "data.vhd"
+```
+
+Guest write are immediately written to the VHD with no buffering. 
+
+To protect an image, set its filesystem read-only attribute or remove write
+permissions before mounting it. Such images remain readable and guest writes 
+return a disk error. There is no separate emulator write-protection option.
+Access mode is determined at mount time.
+
+Supplying either HDD option enables the controller at I/O address `300h` and
+the embedded XUB r631 ROM at `C8000h`. Both drives are autodetected.
+
+Without HDD options the controller and ROM are absent.
+
+Only fixed VHD images with 512-byte sectors are supported. Dynamic VHDs and
+raw HDD images (.IMG) are not supported.
+
+See [XUB firmware README](firmware/xub/README.md) for details on the bundled XUB.
 
 # Special Thanks To:
 
@@ -124,3 +147,5 @@ xtce-blue --cpu-core generated --cpu-model v20 --floppy0 "path/to/Disk01.img"
  - dreNorteR for his extensive assistance decoding the V20/V30 microcode
  - Omar Cornut for the excellent Dear ImGui library
  - Blargg for the Blip_Buffer waveform synthesis library
+ - 640KB for the excellent [GLaBIOS](https://glabios.org/)- 
+ - The XTIDE Universal BIOS Team for the excellent XUB BIOS
