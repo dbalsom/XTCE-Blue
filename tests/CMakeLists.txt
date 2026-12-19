@@ -91,6 +91,28 @@ if(MINGW)
 endif()
 add_test(NAME nec_cpu COMMAND nec_cpu_tests)
 
+# The standalone tests build has no xtce-blue executable to replay SSTs.
+if(TARGET xtce-blue)
+    set(XTCE_V20_SST_MINIMAL_DIR "" CACHE PATH "Path to the V20 v2/minimal SST directory")
+    set(XTCE_V30_SST_MINIMAL_DIR "" CACHE PATH "Path to the V30 v1/minimal SST directory")
+
+    function(add_minimal_sst model directory)
+        if(NOT directory)
+            return()
+        endif()
+        if(NOT IS_DIRECTORY "${directory}")
+            message(FATAL_ERROR "Missing ${model} minimal SST directory: ${directory}")
+        endif()
+        add_test(NAME sst_${model}_minimal COMMAND xtce-blue
+            --cpu-core generated --cpu-model ${model} run-tests
+            --test-path "${directory}" --test-mode cycles --test-max 0 --include-tin-instruction)
+        set_tests_properties(sst_${model}_minimal PROPERTIES LABELS "sst;minimal")
+    endfunction()
+
+    add_minimal_sst(v20 "${XTCE_V20_SST_MINIMAL_DIR}")
+    add_minimal_sst(v30 "${XTCE_V30_SST_MINIMAL_DIR}")
+endif()
+
 add_executable(bus_transfer_tests BusTransferTests.cpp)
 target_link_libraries(bus_transfer_tests PRIVATE xtce_core)
 if(XTCE_DEBUG_SYMBOLS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

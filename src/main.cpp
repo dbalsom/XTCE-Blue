@@ -80,6 +80,7 @@ struct Config
     std::string test_path{};
     size_t test_max{0};
     std::string test_mode{"auto"};
+    bool include_tin_instruction{false};
     // Expect two-digit hex strings like "00".."FF"
     std::string opcode_start{"00"};
     std::string opcode_end{"FF"};
@@ -443,6 +444,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     run_test->excludes(off_rails_option);
     run_test->add_option("--test-path", cfg.test_path, "Path to location of SingleStepTests")->required(false);
     run_test->add_option("--test-max", cfg.test_max, "Maximum number of tests to run (0 = no limit)");
+    run_test->add_flag("--include-tin-instruction", cfg.include_tin_instruction,
+                       "Include instruction-timed interrupt captures in tin_instruction directories");
     run_test
         ->add_option("--test-mode", cfg.test_mode,
                      "Validation: auto (cycles, architecture for V20), architecture or cycles")
@@ -530,7 +533,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
 
         TestRunner test_runner(cpu_selection, cfg.test_mode);
         if (!cfg.test_path.empty()) {
-            test_runner.addFiles(cfg.test_path, startVal, endVal);
+            test_runner.addFiles(cfg.test_path, startVal, endVal, cfg.include_tin_instruction);
             test_runner.listFiles();
         }
         const bool passed = test_runner.runAllTests(cfg.test_max);
