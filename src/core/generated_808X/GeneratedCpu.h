@@ -9,7 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include "../IntelFlagsWriteback.h"
+#include "IntelFlagsWriteback.h"
 #include "PrefetchQueue.h"
 #include "cpu_types.h"
 #include "execution_control.h"

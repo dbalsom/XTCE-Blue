@@ -13,6 +13,7 @@
 #include "Pic.h"
 #include "Pit.h"
 #include "Ppi.h"
+#include "XtIde.h"
 #include "bios.h"
 
 #define ROM_BASE_ADDRESS 0xFE000
@@ -43,6 +44,7 @@ public:
     PIT* pit() { return &pit_; }
     PPI* ppi() { return &ppi_; }
     FDC* fdc() { return &fdc_; }
+    xtce::XtIdeController* xtide() { return &xtide_; }
     DMAC* dmac() { return &dmac_; }
 
     void enqueueScanCode(const uint8_t scancode) { kb_.enqueueScanCode(scancode); }
@@ -50,6 +52,10 @@ public:
     // Read a byte from a physical address without changing bus state.
     // This allows tools (disassembler/UI) to inspect memory (RAM or ROM) directly.
     [[nodiscard]] uint8_t peek(const uint32_t address) const {
+        if (xtide_.enabled() && address >= xtce::XtIdeController::RomBase &&
+            address < xtce::XtIdeController::RomBase + xtce::XtIdeController::RomSize) {
+            return xtce::XtIdeController::romByte(address - xtce::XtIdeController::RomBase);
+        }
         // Real-mode uses 20-bit physical addressing; mask to 20 bits in callers if needed.
         if (address >= ROM_BASE_ADDRESS) {
             uint32_t rom_index = address - ROM_BASE_ADDRESS;
@@ -80,6 +86,7 @@ public:
         pit_.reset();
         ppi_.reset();
         fdc_.reset();
+        xtide_.reset();
         kb_.reset();
         cga_.reset();
         pit_phase_ = 2;
@@ -143,6 +150,7 @@ public:
 
     void tick() {
         _ticks++;
+        if (xtide_.enabled()) { xtide_.tick(); }
         cga_.tick3();
         pit_phase_++;
 
@@ -379,6 +387,10 @@ public:
 
     void write(uint8_t data) {
         if (bus_status_ == BusStatus::IoWrite) {
+            if (xtide_.handlesPort(uint16_t(address_))) {
+                xtide_.writeIO(uint16_t(address_), data);
+                return;
+            }
             // IO write
             switch (address_ & 0x3e0) {
                 case 0x00:
@@ -435,6 +447,9 @@ public:
     }
 
     uint8_t read() {
+        if (bus_status_ == BusStatus::IoRead && xtide_.handlesPort(uint16_t(address_))) {
+            return xtide_.readIO(uint16_t(address_));
+        }
         if (bus_status_ == BusStatus::InterruptAcknowledge) {
             // Interrupt acknowledge
             const auto i = pic_.interruptAcknowledge();
@@ -496,6 +511,10 @@ public:
             }
         }
 
+        if (xtide_.enabled() && address_ >= xtce::XtIdeController::RomBase &&
+            address_ < xtce::XtIdeController::RomBase + xtce::XtIdeController::RomSize) {
+            return xtce::XtIdeController::romByte(address_ - xtce::XtIdeController::RomBase);
+        }
         if (address_ < CONVENTIONAL_RAM_SIZE) {
             return ram_[address_];
         }
@@ -770,6 +789,7 @@ private:
     PPI ppi_;
     CGA cga_;
     FDC fdc_;
+    xtce::XtIdeController xtide_;
     Keyboard kb_;
     uint8_t dip_switch1_{0b0110'1101};
     int pit_phase_;

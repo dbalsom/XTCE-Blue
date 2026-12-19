@@ -44,6 +44,7 @@ target_sources(${EXECUTABLE_NAME}
 )
 
 option(XTCE_DEBUG_SYMBOLS "Include application debug symbols in optimized builds" OFF)
+set(xub_binary "${CMAKE_CURRENT_SOURCE_DIR}/roms/ide_xtl.bin")
 add_subdirectory(src/core)
 add_subdirectory(src/frontend)
 add_subdirectory(src/gui)
@@ -170,6 +171,22 @@ set_target_properties(${EXECUTABLE_NAME} PROPERTIES
 
 # on Visual Studio, set our app as the default project
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT "${EXECUTABLE_NAME}")
+
+# Distribute the embedded GPL firmware's corresponding source and rebuild recipe
+# alongside release binaries (inside Resources for an Apple app bundle).
+if(APPLE)
+    set(xub_distribution_root "$<TARGET_BUNDLE_CONTENT_DIR:${EXECUTABLE_NAME}>/Resources")
+else()
+    set(xub_distribution_root "$<TARGET_FILE_DIR:${EXECUTABLE_NAME}>")
+endif()
+add_custom_command(TARGET ${EXECUTABLE_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${xub_distribution_root}/roms"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${xub_binary}" "${xub_distribution_root}/roms/ide_xtl.bin"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/firmware/xub" "${xub_distribution_root}/firmware/xub"
+    VERBATIM
+)
 
 # Stage the macOS app where the DMG workflow expects it.
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")

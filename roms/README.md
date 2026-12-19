@@ -14,3 +14,7 @@ Legal precedent in the United States has determined that IBM's character ROMs ar
 
 https://cdn.loc.gov/copyright/history/mls/ML-393.pdf
 
+## ide_xtl.bin
+
+This is the 12 KiB XTIDE Universal BIOS (XUB r631) option ROM used when a hard disk is mounted.
+See the [firmware source and rebuild instructions](../firmware/xub/README.md).

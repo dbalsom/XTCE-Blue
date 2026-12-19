@@ -52,6 +52,7 @@
 #include "gui/imgui_memory_editor.h"
 
 #include "core/Machine.h"
+#include "core/HardDiskMount.h"
 
 #include "frontend/DisplayRenderer.h"
 #include "frontend/EmulationClock.h"
@@ -75,6 +76,7 @@ struct Config
     std::string cpu_core{cpuExecutionName(CpuSelection{}.execution)};
     std::string cpu_model{cpuModelName(CpuSelection{}.model)};
     std::string floppy0{};
+    std::array<std::string, 2> hard_disks{};
     std::string test_path{};
     size_t test_max{0};
     std::string test_mode{"auto"};
@@ -427,16 +429,23 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
         cli_app.add_flag("--benchmark", cfg.benchmark,
                          "Run headless and unthrottled until BIOS bootstrap (INT 19h), then print performance stats");
 
+    auto* hdd0_option = cli_app.add_option("--hdd0", cfg.hard_disks[0], "Mount a fixed VHD as XTIDE master")
+        ->check(CLI::ExistingFile);
+    auto* hdd1_option = cli_app.add_option("--hdd1", cfg.hard_disks[1], "Mount a fixed VHD as XTIDE slave")
+        ->check(CLI::ExistingFile);
+
     // Create a subcommand 'run-tests' with options for test path and an optional max
     auto* run_test = cli_app.add_subcommand("run-tests", "Run SingleStepTests");
     run_test->excludes(benchmark_option);
     run_test->excludes(floppy0_option);
+    run_test->excludes(hdd0_option);
+    run_test->excludes(hdd1_option);
     run_test->excludes(off_rails_option);
     run_test->add_option("--test-path", cfg.test_path, "Path to location of SingleStepTests")->required(false);
     run_test->add_option("--test-max", cfg.test_max, "Maximum number of tests to run (0 = no limit)");
     run_test
         ->add_option("--test-mode", cfg.test_mode,
-                     "Validation: auto (Intel cycles, NEC architecture), architecture or cycles")
+                     "Validation: auto (cycles, architecture for V20), architecture or cycles")
         ->check(CLI::IsMember({"auto", "architecture", "cycles"}));
     run_test
         ->add_option(
@@ -481,7 +490,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     }
 
     if (cfg.benchmark) {
-        return runBenchmark(cpu_selection, floppy0_data, cfg.off_rails);
+        return runBenchmark(cpu_selection, floppy0_data, cfg.off_rails, cfg.hard_disks);
     }
 
     // If subcommand was invoked, run tests and exit
@@ -585,7 +594,20 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
 
     // Create a Machine - this represents our emulator core.
     auto machine = new Machine(cpu_selection);
+
+    std::string hdd_error;
+    if (!mountHardDisks(*machine->getBus(), cfg.hard_disks, hdd_error)) {
+        std::fprintf(stderr, "%s\n", hdd_error.c_str());
+        delete machine;
+        SDL_DestroyAudioStream(stream);
+        MIX_DestroyMixer(mixer);
+        SDL_DestroyRenderer(renderer);
+        SDL_DestroyWindow(window);
+        return SDL_APP_FAILURE;
+    }
+
     machine->setOffRailsDetection(cfg.off_rails);
+
     if (!floppy0_data.empty()) {
         machine->getBus()->fdc()->loadDisk(0, floppy0_data, true);
     }
@@ -598,6 +620,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     ctx->mixer = mixer;
     ctx->pc_speaker_stream = stream;
     ctx->machine = machine;
+
     if (!floppy0_data.empty()) {
         const auto filename =
             std::filesystem::path(std::u8string(cfg.floppy0.begin(), cfg.floppy0.end())).filename().u8string();
@@ -807,6 +830,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     std::string disk_path;
     std::string disk_error;
     bool file_dialog_open;
+
     {
         std::lock_guard<std::mutex> lk(app->file_dialog_mutex);
         if (app->pending_disk_load_flag) {
@@ -816,11 +840,13 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         disk_error.swap(app->pending_disk_error);
         file_dialog_open = app->pending_filters != nullptr;
     }
+
     if (!disk_path.empty()) {
         if (const auto error = loadFloppyImage(*app, disk_path); !error.empty()) {
             disk_error = disk_path + "\n\n" + error;
         }
     }
+
     if (!disk_error.empty()) {
         app->disk_load_error.swap(disk_error);
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Floppy load failed: %s", app->disk_load_error.c_str());
@@ -1127,6 +1153,7 @@ bool init_audio(SDL_AudioDeviceID* outAudioDevice, MIX_Mixer** outMixer, SDL_Aud
         MIX_Quit();
         return false;
     }
+
     *outAudioDevice = audio_device;
     *outMixer = mixer;
     *outStream = stream;
@@ -1140,8 +1167,10 @@ static void FileDialogCallback(void* userdata, const char* const* filelist, int 
     if (!userdata) {
         return;
     }
+
     auto* app = static_cast<AppContext*>(userdata);
     std::lock_guard<std::mutex> lk(app->file_dialog_mutex);
+
     if (!filelist) {
         app->pending_disk_error = std::string("The file picker could not be opened.\n\n") + SDL_GetError();
     }

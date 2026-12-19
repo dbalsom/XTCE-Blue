@@ -11,8 +11,10 @@
 
 #include "core/Machine.h"
 #include "core/Log.h"
+#include "core/HardDiskMount.h"
 
-SDL_AppResult runBenchmark(CpuSelection selection, std::span<const uint8_t> floppy0, bool off_rails) {
+SDL_AppResult runBenchmark(CpuSelection selection, std::span<const uint8_t> floppy0, bool off_rails,
+                           const std::array<std::string, 2>& hard_disks) {
     constexpr double kCpuHz = 14318180.0 / 3.0;
     constexpr double kMaxVirtualSeconds = 120.0;
     constexpr auto max_cycles = static_cast<uint64_t>(kCpuHz * kMaxVirtualSeconds);
@@ -24,9 +26,17 @@ SDL_AppResult runBenchmark(CpuSelection selection, std::span<const uint8_t> flop
         xtce::log::ScopedLevel silence(xtce::log::Level::Warn);
         machine = std::make_unique<Machine>(selection);
         machine->setOffRailsDetection(off_rails);
+        std::string disk_error;
+
+        if (!mountHardDisks(*machine->getBus(), hard_disks, disk_error)) {
+            std::fprintf(stderr, "%s\n", disk_error.c_str());
+            return SDL_APP_FAILURE;
+        }
+
         if (!floppy0.empty()) {
             machine->getBus()->fdc()->loadDisk(0, {floppy0.begin(), floppy0.end()}, true);
         }
+
         machine->setSoftwareInterruptBreakpoint(0x19);
         machine->run();
 
@@ -73,5 +83,6 @@ SDL_AppResult runBenchmark(CpuSelection selection, std::span<const uint8_t> flop
         }
         return SDL_APP_FAILURE;
     }
+
     return SDL_APP_SUCCESS;
 }

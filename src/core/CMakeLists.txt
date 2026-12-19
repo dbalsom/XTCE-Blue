@@ -46,6 +46,9 @@ target_link_libraries(interpreted_808X INTERFACE cycle_log)
 target_compile_features(interpreted_808X INTERFACE cxx_std_20)
 
 add_library(xtce_core STATIC
+    HardDisk.cpp
+    AtaDevice.cpp
+    XtIde.cpp
     bios.h
     Bus.h
     Cga.cpp
@@ -73,6 +76,17 @@ add_library(xtce_core STATIC
     test_support/FlatBus.h
     test_support/SstBus.h
 )
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${xub_binary}")
+file(SHA256 "${xub_binary}" xub_sha256)
+if(NOT xub_sha256 STREQUAL "5b9683653c286b17e22fea943222abbfb81aa0cb2bc777d57e48b77a354ed7ec")
+    message(FATAL_ERROR "Embedded XUB r631 checksum changed; verify firmware provenance before updating the pinned hash.")
+endif()
+file(READ "${xub_binary}" xub_hex HEX)
+string(REGEX REPLACE "(..)" "0x\\1," xub_bytes "${xub_hex}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/XubRom.inc"
+    "// XUB r631, GPL-2.0-or-later; see firmware/xub/source/license.txt. Generated from ide_xtl.bin.\nstatic constexpr unsigned char XubRom[] = {${xub_bytes}};\n")
+target_include_directories(xtce_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
 target_include_directories(xtce_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../..
     ${CMAKE_CURRENT_SOURCE_DIR}

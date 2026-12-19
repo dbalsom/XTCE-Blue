@@ -31,6 +31,8 @@ jobs:
                 path: |
                     build/Release/*.exe
                     build/Release/*.dll
+                    build/Release/firmware/xub/
+                    build/Release/roms/ide_xtl.bin
                     build/Release/*.ttf
                     build/Release/*.ogg
                     build/Release/*.svg
@@ -57,24 +59,26 @@ jobs:
                 path: |
                     build/Release/xtce-blue
                     build/Release/*.so
+                    build/Release/firmware/xub/
+                    build/Release/roms/ide_xtl.bin
                     build/Release/*.ttf
                     build/Release/*.ogg
                     build/Release/*.svg
 
     build-mac:
         name: Build for macOS
-        runs-on: macos-14
+        runs-on: macos-latest
 
         steps:
           - uses: actions/checkout@v6
             with:
                 submodules: recursive
-          - name: Setup Xcode version
-            uses: maxim-lobanov/setup-xcode@v1.7.0
-            with:
-                xcode-version: "16.1"
           - name: Configure
-            run: cmake -G "Xcode" -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO -DSDL_STATIC=ON -DSDL_SHARED=OFF -S . -B build
+            run: >-
+                cmake -G Xcode -S . -B build
+                -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+                -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
+                -DSDL_STATIC=ON -DSDL_SHARED=OFF
           - name: Build
             run: cmake --build build --target install --config Release
 
