@@ -174,29 +174,40 @@ static void haltWakeTiming8088() {
     }
 }
 
-template<class Core>
-static void haltEntry8086(Core& cpu) {
-    struct Case {
-        std::array<uint8_t, 6> queue;
-        int intr, nmi, haltT1, firstInterruptBusCycle;
-    };
-    // Cycles are relative to the first QS pulse. Drive the pins after sampling
-    // each clock, just as the 8086 TIN hardware harness does. -1 means absent.
-    const Case cases[] = {
-        {{0x40, 0xf4, 0x90, 0x90, 0x90, 0x90},  5, -1, -1, 11}, // 4694: INC AX; HLT
-        {{0x43, 0xf4, 0x90, 0x90, 0x90, 0x90},  6, -1,  9, 12}, //  306: INC BX; HLT
-        {{0x47, 0xf4, 0x90, 0x90, 0x90, 0x90}, -1,  4, -1, 16}, //  784: INC DI; HLT
-        {{0x46, 0xf4, 0x90, 0x90, 0x90, 0x90}, -1,  5,  9, 17}, // 1948: INC SI; HLT
-        {{0x80, 0xf1, 0xb0, 0xf4, 0x90, 0x90},  4, -1, -1, 10}, //   96: XOR CL,B0; HLT
-        {{0x42, 0xf4, 0x90, 0x90, 0x90, 0x90}, 76, 76,  9, 82}, //  497: INTR before NMI qualifies
-    };
+template<size_t QueueLen>
+struct HaltEntryCase {
+    std::array<uint8_t, QueueLen> queue;
+    int intr, nmi, haltT1, firstInterruptBusCycle;
+    int lastPrefetch = -1;
+};
+
+// Clocks are relative to the first QS pulse. The TIN harness drives the
+// interrupt pins after sampling each clock. A missing event is marked -1.
+static constexpr HaltEntryCase<4> haltCases8088[] = {
+    // The fetch overlapping HLT leaves two bytes after SHL and three after DEC.
+    // With the same NMI edge, the latter delays the next prefetch by one clock.
+    {{0xd0, 0xe3, 0xf4, 0x90}, -1,  1, -1, 12, 8}, // 2676: SHL BL,1; HLT
+    {{0x49, 0xf4, 0x90, 0x90}, -1,  1, -1, 13, 9}, //  124: DEC CX; HLT
+    {{0x8a, 0xcf, 0xf4, 0x90},  3, -1, -1, 10, 2}, // 2984: MOV CL,BH; HLT
+};
+
+static constexpr HaltEntryCase<6> haltCases8086[] = {
+    {{0x40, 0xf4, 0x90, 0x90, 0x90, 0x90},  5, -1, -1, 11}, // 4694: INC AX; HLT
+    {{0x43, 0xf4, 0x90, 0x90, 0x90, 0x90},  6, -1,  9, 12}, //  306: INC BX; HLT
+    {{0x47, 0xf4, 0x90, 0x90, 0x90, 0x90}, -1,  4, -1, 16}, //  784: INC DI; HLT
+    {{0x46, 0xf4, 0x90, 0x90, 0x90, 0x90}, -1,  5,  9, 17}, // 1948: INC SI; HLT
+    {{0x80, 0xf1, 0xb0, 0xf4, 0x90, 0x90},  4, -1, -1, 10}, //   96: XOR CL,B0; HLT
+    {{0x42, 0xf4, 0x90, 0x90, 0x90, 0x90}, 76, 76,  9, 82}, //  497: INTR before NMI qualifies
+};
+
+static void haltEntry(auto& cpu, const auto& cases) {
     for (const auto& test : cases) {
         initialize(cpu, {});
         cpu.getBus()->reset();
         cpu.setBusCycleCapture(true);
         cpu.setRegister(Register::FLAGS, test.intr < 0 ? 0xf002 : 0xf202);
         cpu.setPrefetchQueue(test.queue);
-        int cycle = -1, halt = -1, firstInterrupt = -1;
+        int cycle = -1, halt = -1, firstInterrupt = -1, lastPrefetch = -1;
         bool consumedHlt = false;
         for (int clock = 0; clock < 128; ++clock) {
             cpu.run_for(1);
@@ -206,6 +217,9 @@ static void haltEntry8086(Core& cpu) {
             }
             ++cycle;
             consumedHlt = consumedHlt || (pins.queue_status == QueueReadState::FirstByte && pins.queue_byte == 0xf4);
+            if (pins.ale && pins.bus_status == uint8_t(BusStatus::InstructionFetch)) {
+                lastPrefetch = cycle;
+            }
             if (pins.ale && pins.bus_status == uint8_t(BusStatus::Halt)) {
                 require(halt == -1, "HLT must produce at most one HALT T1");
                 halt = cycle;
@@ -227,6 +241,9 @@ static void haltEntry8086(Core& cpu) {
         }
         require(consumedHlt && halt == test.haltT1 && firstInterrupt == test.firstInterruptBusCycle,
                 "HALT indication and interrupt bus cycle must match the capture");
+        if (test.lastPrefetch >= 0) {
+            require(lastPrefetch == test.lastPrefetch, "HLT wake-up prefetch must respect queue occupancy");
+        }
     }
 }
 
@@ -643,8 +660,10 @@ int main() {
     cliBlocksPendingIntr(generated8088);
     cliBlocksPendingIntr(interpreted8086);
     cliBlocksPendingIntr(generated8086);
-    haltEntry8086(interpreted8086);
-    haltEntry8086(generated8086);
+    haltEntry(interpreted8086, haltCases8086);
+    haltEntry(generated8086, haltCases8086);
+    haltEntry(interpreted8088, haltCases8088);
+    haltEntry(generated8088, haltCases8088);
     haltWakeTiming8088<Cpu<SstBus>>();
     haltWakeTiming8088<xtce::generated::Cpu<SstBus>>();
     interpretedCycleLogUsesCpuQueue();

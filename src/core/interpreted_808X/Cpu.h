@@ -1797,8 +1797,10 @@ private:
             --queue_bytes_;
             // The ring was popped on the preceding EU clock; BIU bookkeeping follows now.
         }
+
+        const bool refillDelay = t4_ || (t5_ && queue_bytes_ >= 3);
         if (bus_state_ == TState::TIdle && queue_bytes_ <= int(QueueLen - fetchBytes) &&
-            (last_bus_status_ != BusStatus::InstructionFetch || (!t4_ && (queue_bytes_ < 3 || !t5_)))) {
+            (last_bus_status_ != BusStatus::InstructionFetch || !refillDelay)) {
             queue_filled_ = false;
         }
 
@@ -1806,7 +1808,13 @@ private:
         const bool haltDecoded = (group_ & groupHLT) != 0;
         const bool injectHaltCycle = haltDecoded && state_ == stateHaltingStart &&
             bus_state_ == TState::TIdle && bus_status_ == BusStatus::Passive;
-        halt_blocks_prefetch_ = haltDecoded || (halt_blocks_prefetch_ && (t4_ || t5_ || t6_));
+        // An interrupted HLT uses the normal queue refill delay. Only a HALT
+        // indication on the bus extends the hold through T6.
+        // This causes an extra cycle waking from HALT that eluded explanation
+        // for quite some time!
+        halt_blocks_prefetch_ = haltDecoded ||
+            (halt_blocks_prefetch_ && (refillDelay || (t6_ && cycleStatus == BusStatus::Halt)));
+
         // We can execute microcode in loader states 2 & 3.
         if ((loader_state_ & 2) != 0 && !haltDecoded) {
             executeMicrocode();

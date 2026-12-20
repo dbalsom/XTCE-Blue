@@ -1526,10 +1526,9 @@ private:
             --queue_bytes_;
         }
 
-        if ((queue_bytes_ < 3 ||
-             (bus_ == TState::TIdle && (last_bus_status_ != BusStatus::InstructionFetch || (!t4_ && !t5_)))) &&
-            bus_ == TState::TIdle && !(t4_ && last_bus_status_ == BusStatus::InstructionFetch) &&
-            queue_bytes_ < (is8086() ? 5u : 4u)) {
+        const bool refillDelay = t4_ || (t5_ && queue_bytes_ >= 3);
+        if (bus_ == TState::TIdle && queue_bytes_ < (is8086() ? 5u : 4u) &&
+            (last_bus_status_ != BusStatus::InstructionFetch || !refillDelay)) {
             queue_filled_ = false;
         }
 
@@ -1538,9 +1537,12 @@ private:
         const bool haltDecoded = opcode_ == 0xf4;
         const bool injectHaltCycle =
             haltDecoded && eu_ == HaltingStart && bus_ == TState::TIdle && bus_status_ == BusStatus::Passive;
-        // A fetch completing across HALT release cannot launch a speculative
-        // successor until its T4 and the two following BIU clocks have passed.
-        halt_blocks_prefetch_ = haltDecoded || (halt_blocks_prefetch_ && (t4_ || t5_ || t6_));
+        // An interrupted HLT uses the normal queue refill delay. Only a HALT
+        // indication on the bus extends the hold through T6.
+        // This causes an extra cycle waking from HALT that eluded explanation
+        // for quite some time!
+        halt_blocks_prefetch_ = haltDecoded ||
+            (halt_blocks_prefetch_ && (refillDelay || (t6_ && cycleBusStatus == BusStatus::Halt)));
 
         if ((loader_ & 2) && !haltDecoded) {
             executeEU<Capture>(snapshot);
