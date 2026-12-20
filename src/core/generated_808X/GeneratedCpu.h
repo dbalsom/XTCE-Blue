@@ -932,7 +932,8 @@ private:
     bool lock_ = false, locking_ = false, read_prefix_ = false;
     bool interrupt_lock_ = false;
     bool started_ = false, next_instruction_ = false;
-    bool ready_ = true, intr_line_ = false, nmi_line_ = false, nmi_pending_ = false;
+    bool ready_ = true, ready_at_t2_ = true;
+    bool intr_line_ = false, nmi_line_ = false, nmi_pending_ = false;
     unsigned nmi_samples_ = 0;
     FlagsWriteback flags_writeback_;
     bool boundary_checked_ = false, trap_ = false, all_shadow_ = false;
@@ -1370,6 +1371,9 @@ private:
 
             case TState::T2:
                 {
+                    // T2 READY determines S2:S0 and the 8288 strobes through Tw.
+                    // The BIU still samples READY at T3 and each Tw to complete the transfer.
+                    ready_at_t2_ = ready_;
                     const unsigned seg = io_segment_ == 0 ? 0 : io_segment_ == 2 ? 1 : io_segment_ == 3 ? 3 : 2;
                     address_bus_ = (address_bus_ & 0x0ffff) | (seg << 16) | (flags() & 0x200 ? 0x40000 : 0);
 
@@ -1480,15 +1484,14 @@ private:
         if constexpr (Capture) {
             snapshot->address = address_bus_;
             snapshot->bhe = bhe_pin_;
-            snapshot->status = static_cast<uint8_t>(
-                (bus_ == TState::T1 || bus_ == TState::T2 || ((bus_ == TState::T3 || bus_ == TState::TWait) && !ready_))
-                    ? cycleBusStatus
-                    : BusStatus::Passive);
+            const bool data_phase = bus_ == TState::T3 || bus_ == TState::TWait;
+            const bool active = bus_ == TState::T1 || bus_ == TState::T2 || (data_phase && !ready_at_t2_);
+            snapshot->status = static_cast<uint8_t>(active ? cycleBusStatus : BusStatus::Passive);
 
-            if (bus_ == TState::T2 || bus_ == TState::T3 || bus_ == TState::TWait || bus_ == TState::T4) {
+            if (bus_ == TState::T2 || data_phase || bus_ == TState::T4) {
                 snapshot->segment = (address_bus_ >> 16) & 3;
 
-                if (bus_ != TState::T4) {
+                if (bus_ == TState::T2 || bus_ == TState::T3 || (bus_ == TState::TWait && !ready_at_t2_)) {
                     if (cycleBusStatus == BusStatus::InstructionFetch || cycleBusStatus == BusStatus::MemoryRead) {
                         snapshot->memory = 4;
                     }

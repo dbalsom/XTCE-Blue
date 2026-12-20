@@ -216,7 +216,7 @@ public:
         io_read_data_ = io_write_data_ = committed_write_ = 0;
         io_segment_ = 1;
         interrupt_pending_ = false;
-        ready_ = true;
+        ready_ = ready_at_t2_ = true;
         //cycles_until_can_lower_queue_filled_ = 0;
         locking_ = false;
         breakpoint_hit_ = false;
@@ -1686,6 +1686,9 @@ private:
                 nextState = TState::T2;
                 break;
             case TState::T2:
+                // T2 READY determines S2:S0 and the 8288 strobes through Tw.
+                // The BIU still samples READY at T3 and each Tw to complete the transfer.
+                ready_at_t2_ = ready_;
                 // The EU can prepare another transfer before this one's T4.
                 // S4:S3 retain the segment latched on this transfer's T2.
                 bus_segment_status_ = io_segment_ == 0 ? 0 : io_segment_ == 2 ? 1 : io_segment_ == 3 ? 3 : 2;
@@ -1751,33 +1754,31 @@ private:
 
             bus_cycle_.address = multiplexed_bus_;
 
-            bus_cycle_.bus_status = static_cast<uint8_t>(
-                (bus_state_ == TState::T1 || bus_state_ == TState::T2 ||
-                 ((bus_state_ == TState::T3 || bus_state_ == TState::TWait) && !ready_))
-                    ? cycleStatus : BusStatus::Passive);
+            const bool data_phase = bus_state_ == TState::T3 || bus_state_ == TState::TWait;
+            const bool active = bus_state_ == TState::T1 || bus_state_ == TState::T2 || (data_phase && !ready_at_t2_);
+            bus_cycle_.bus_status = static_cast<uint8_t>(active ? cycleStatus : BusStatus::Passive);
 
             if (bus_state_ != TState::T1 && bus_state_ != TState::TIdle) {
                 bus_cycle_.segment_status = bus_segment_status_;
             }
 
-            const bool data_phase = bus_state_ == TState::T3 || bus_state_ == TState::TWait;
-            const auto transfer = data_phase && ready_ ? last_bus_status_ : bus_status_;
-
-            if (bus_state_ == TState::T2 || data_phase) {
+            if (bus_state_ == TState::T2 || bus_state_ == TState::T3 ||
+                (bus_state_ == TState::TWait && !ready_at_t2_)) {
                 const uint8_t strobes = write ? (bus_state_ == TState::T2 ? 2 : 3) : 4;
 
-                if (transfer == BusStatus::InstructionFetch || transfer == BusStatus::MemoryRead || transfer == BusStatus::MemoryWrite) {
+                if (cycleStatus == BusStatus::InstructionFetch || cycleStatus == BusStatus::MemoryRead ||
+                    cycleStatus == BusStatus::MemoryWrite) {
                     bus_cycle_.memory_status = strobes;
                 }
-                else if (transfer == BusStatus::IoRead || transfer == BusStatus::IoWrite) {
+                else if (cycleStatus == BusStatus::IoRead || cycleStatus == BusStatus::IoWrite) {
                     bus_cycle_.io_status = strobes;
                 }
+            }
 
-                bus_cycle_.data_valid = data_phase && ready_;
-                if (bus_cycle_.data_valid) {
-                    const uint16_t lanes = bus_word_ ? 0xffff : (transfer_address_ & 1) ? 0xff00 : 0xff;
-                    bus_cycle_.data = wordBus ? uint16_t(multiplexed_bus_ & lanes) : io_read_data_;
-                }
+            bus_cycle_.data_valid = data_phase && ready_;
+            if (bus_cycle_.data_valid) {
+                const uint16_t lanes = bus_word_ ? 0xffff : (transfer_address_ & 1) ? 0xff00 : 0xff;
+                bus_cycle_.data = wordBus ? uint16_t(multiplexed_bus_ & lanes) : io_read_data_;
             }
 
             bus_cycle_.queue_status = queue_status_;
@@ -2414,7 +2415,7 @@ private:
     bool queue_flushing_;
     bool queue_filled_;
     bool interrupt_pending_;
-    bool ready_ = true;
+    bool ready_ = true, ready_at_t2_ = true;
     // int cycles_until_can_lower_queue_filled_;
     bool locking_ = false;
     uint32_t test_number_ = 0;
