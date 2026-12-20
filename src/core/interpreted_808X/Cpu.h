@@ -1499,6 +1499,13 @@ private:
                 io_write_data_ = static_cast<WordT>((opr() >> 8) | (opr() << 8));
                 opr() = io_read_data_;
 
+                // The 8088 BIU fills the high byte of OPR with ones on byte memory reads.
+                // The undefined FE CALL/JMP forms expose all 16 bits of OPR. For example,
+                // FE 20 (JMP byte [BX+SI]) jumps to FF40h if the byte at [BX+SI] is 40h.
+                if (!wordBus && !word_size_ && last_bus_status_ == BusStatus::MemoryRead) {
+                    opr() |= 0xff00;
+                }
+
                 if (!word_size_ || bus_word_) {
                     busAccessDone(0x00);
                 }

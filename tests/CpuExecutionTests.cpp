@@ -42,6 +42,18 @@ static void dasAfterWordAdd(Core& cpu) {
 }
 
 template<class Core>
+static void byteMemoryRead(Core& cpu, uint16_t expected_opr) {
+    initialize(cpu, {0xa0, 0x00, 0x02, 0xf4}); // MOV AL,[0200h]; HLT
+    cpu.setRegister(Register::DS, 0);
+    cpu.setRegister(Register::AX, 0xa512);
+    cpu.getBus()->ram()[0x0200] = 0x40;
+    cpu.getBus()->ram()[0x0201] = 0x78;
+    cpu.run_for(80);
+    require(cpu.getRegister(Register::AX) == 0xa540, "byte load must preserve AH");
+    require(cpu.getRegister(Register::OPR) == expected_opr, "byte load must latch the CPU-specific OPR high byte");
+}
+
+template<class Core>
 static void jumpThroughByteRegister(Core& cpu) {
     // Undefined FE /4 exposes the whole register operand as the jump target.
     for (const uint8_t modrm : {0xe0, 0xe4}) { // JMP AL, JMP AH
@@ -614,6 +626,11 @@ int main() {
     dasAfterWordAdd(generated8088);
     dasAfterWordAdd(interpreted8086);
     dasAfterWordAdd(generated8086);
+    // The 8086 retains the undriven address lane. The 8088 fills the high byte with ones.
+    byteMemoryRead(interpreted8086, 0x0240);
+    byteMemoryRead(generated8086, 0x0240);
+    byteMemoryRead(interpreted8088, 0xff40);
+    byteMemoryRead(generated8088, 0xff40);
     jumpThroughByteRegister(interpreted8086);
     jumpThroughByteRegister(generated8086);
     jumpThroughByteRegister(interpreted8088);
