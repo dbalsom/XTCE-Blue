@@ -94,11 +94,7 @@ static void cliBlocksPendingIntr(Core& cpu) {
 
 template<class Core>
 static void segmentLoadTrapShadow(Core& cpu) {
-    const std::initializer_list<uint8_t> programs[] = {
-        {0x8e, 0xd8, 0x43, 0x43}, // MOV DS,AX; INC BX; INC BX
-        {0x07, 0x43, 0x43},       // POP ES; INC BX; INC BX
-    };
-    for (const auto program : programs) {
+    auto check = [&](std::initializer_list<uint8_t> program, uint16_t expectedBX) {
         initialize(cpu, program);
         cpu.setRegister(Register::BX, 0);
         cpu.setRegister(Register::FLAGS, 0xf102); // TF set
@@ -106,11 +102,18 @@ static void segmentLoadTrapShadow(Core& cpu) {
         ram[4] = 0;
         ram[5] = 1;
         ram[6] = ram[7] = 0;
-        cpu.setBreakpoint(0, 0x100); // INT 1 handler
-        require(cpu.run_for(300) == Core::RunResult::BreakpointHit && cpu.getRegister(Register::BX) == 1,
+        ram[0x100] = 0xf4; // Let the final stack write complete in the INT 1 handler.
+        cpu.run_for(300);
+        require(cpu.getRegister(Register::CS) == 0 && cpu.getRegister(Register::BX) == expectedBX,
+                "a deferred single-step must reach INT 1 even when the next instruction is HLT");
+        const auto stack = 0x20000 + cpu.getRegister(Register::SP);
+        require(ram[stack] == program.size() && ram[stack + 1] == 0,
                 "a segment load must defer single-step through exactly one following instruction");
-        cpu.clearBreakpoint();
-    }
+    };
+    check({0x8e, 0xd8, 0x43}, 1); // MOV DS,AX; INC BX
+    check({0x07, 0x43}, 1);       // POP ES; INC BX
+    check({0x8e, 0xd8, 0xf4}, 0); // MOV DS,AX; HLT
+    check({0x07, 0xf4}, 0);       // POP ES; HLT
 }
 
 template<class Core>

@@ -1546,7 +1546,7 @@ private:
         next_group_ = groups_[nextMicrocode >> 4];
     }
 
-    bool acceptInterrupt(int nextState, bool irqEnabled, bool allowTrap) {
+    bool acceptInterrupt(int nextState, bool irqEnabled) {
         if (!boundary_if_) {
             boundary_if_ = irqEnabled;
             boundary_inhibited_ = interrupt_shadow_;
@@ -1561,7 +1561,7 @@ private:
             setNextMicrocode(nextState, 0x1001);
         } else if (*boundary_if_ && interrupt_pending_) {
             setNextMicrocode(nextState, 0x1002);
-        } else if (allowTrap && trap_) {
+        } else if (trap_) {
             setNextMicrocode(nextState, 0x1000);
         } else {
             return false;
@@ -1571,7 +1571,7 @@ private:
     }
 
     void readOpcode(const int nextState, bool irqEnabled) {
-        if (!read_prefix_ && acceptInterrupt(nextState, irqEnabled, true)) {
+        if (!read_prefix_ && acceptInterrupt(nextState, irqEnabled)) {
             return;
         }
 
@@ -1867,7 +1867,8 @@ private:
                 break;
             case 2:
                 if (haltDecoded) {
-                    acceptInterrupt(0, irqEnabled, false);
+                    // A segment load can defer a single-step trap until HLT.
+                    acceptInterrupt(0, irqEnabled);
                 }
                 else if (rni_) {
                     readOpcode(0, irqEnabled);

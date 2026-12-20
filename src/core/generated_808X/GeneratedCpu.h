@@ -955,7 +955,7 @@ private:
             !queue_filled_;
     }
 
-    bool acceptInterrupt(const int nextLoader, const bool irqEnabled, const bool allowTrap) {
+    bool acceptInterrupt(const int nextLoader, const bool irqEnabled) {
         if (!boundary_checked_) {
             // A queue stall can retry this boundary after FLAGS changes.
             boundary_if_ = irqEnabled;
@@ -972,7 +972,7 @@ private:
             else if (boundary_if_ && intr_line_) {
                 entry = 0x1002;
             }
-            else if (allowTrap && trap_) {
+            else if (trap_) {
                 entry = 0x1000;
             }
         }
@@ -989,7 +989,7 @@ private:
     }
 
     void readOpcode(const int nextLoader, const bool irqEnabled) {
-        if (!read_prefix_ && acceptInterrupt(nextLoader, irqEnabled, true)) {
+        if (!read_prefix_ && acceptInterrupt(nextLoader, irqEnabled)) {
             return;
         }
         if (queue_bytes_) {
@@ -1583,7 +1583,8 @@ private:
 
             case 2:
                 if (haltDecoded) {
-                    acceptInterrupt(0, irqEnabled, false);
+                    // A segment load can defer a single-step trap until HLT.
+                    acceptInterrupt(0, irqEnabled);
                 }
                 else if (rni_) {
                     readOpcode(0, irqEnabled);
