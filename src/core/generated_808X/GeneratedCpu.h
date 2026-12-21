@@ -1305,9 +1305,25 @@ public:
         clockImpl<true>(host, &snapshot);
     }
 
+    // A maximum-mode grant takes effect after this clock. Finish both
+    // halves of a split access and keep LOCK and the INTA pair atomic.
+    bool canGrantBus() const {
+        return (bus_ == TState::TIdle || bus_ == TState::T4) && !lock_ && !locking_ &&
+            !interrupt_lock_ && eu_ != SecondDone && !(eu_ == FirstDone && word_size_ && !bus_word_);
+    }
+
+    // The shared bus coordinator calls host.tick() after resolving all
+    // masters. Keep the EU, loader and QS running while T1 is inhibited.
+    template <class Host>
+    void clockOnSharedBus(Host& host, Cycle& snapshot, bool inhibitBus) {
+        assert(!inhibitBus || bus_ == TState::TIdle || bus_ == TState::T4);
+        snapshot = {};
+        clockImpl<true, true>(host, &snapshot, inhibitBus);
+    }
+
 private:
-    template <bool Capture, class Host>
-    void clockImpl(Host& host, Cycle* snapshot) {
+    template <bool Capture, bool SharedBus = false, class Host>
+    void clockImpl(Host& host, Cycle* snapshot, bool inhibitBus = false) {
         next_instruction_ = false;
         ready_ = host.ready();
         intr_line_ = host.interruptPending();
@@ -1618,7 +1634,7 @@ private:
             bus_status_ = BusStatus::Halt;
         }
 
-        if (nextBus == TState::TIdle && bus_status_ != BusStatus::Passive) {
+        if (!inhibitBus && nextBus == TState::TIdle && bus_status_ != BusStatus::Passive) {
             nextBus = TState::T1;
             host.setPassiveOrHalt(bus_status_ == BusStatus::Halt);
 
@@ -1629,7 +1645,7 @@ private:
             }
         }
 
-        if (canPrefetch()) {
+        if (!inhibitBus && canPrefetch()) {
             bus_status_ = BusStatus::InstructionFetch;
             io_segment_ = 1;
         }
@@ -1648,7 +1664,9 @@ private:
 
         bus_ = nextBus;
         ++cycle_count_;
-        host.tick();
+        if constexpr (!SharedBus) {
+            host.tick();
+        }
         if (next_instruction_) {
             checkExecutionBreakpoint(next_cs_, next_ip_);
         }
