@@ -11,8 +11,16 @@
 #include "../moo/mooreader.h"
 #include "../core/test_support/FlatBus.h"
 
+inline bool sstTransferComplete(const Moo::Reader::Cycle& cycle, bool capture_pins) {
+    // Older SSTs have no wait states and do not require a valid READY bit.
+    if (!capture_pins) {
+        return cycle.t_state == 3;
+    }
+    return (cycle.t_state == 3 || cycle.t_state == 5) && cycle.pin_bitfield0.ready;
+}
+
 inline std::string compareSstAccesses(const std::span<const Moo::Reader::Cycle> cycles,
-    const std::span<const marty::testing::BusAccess> actual, bool word_bus) {
+    const std::span<const marty::testing::BusAccess> actual, bool word_bus, bool capture_pins = false) {
     std::vector<marty::testing::BusAccess> expected;
     uint32_t address = 0;
     auto status = BusStatus::Passive;
@@ -24,7 +32,8 @@ inline std::string compareSstAccesses(const std::span<const Moo::Reader::Cycle> 
             high_enabled = !cycle.pin_bitfield1.bhe;
         }
         const bool port = status == BusStatus::IoRead || status == BusStatus::IoWrite;
-        if (cycle.t_state == 3 && (port || status == BusStatus::MemoryRead || status == BusStatus::MemoryWrite)) {
+        if (sstTransferComplete(cycle, capture_pins) &&
+            (port || status == BusStatus::MemoryRead || status == BusStatus::MemoryWrite)) {
             const bool write = status == BusStatus::IoWrite || status == BusStatus::MemoryWrite;
             const unsigned lanes = word_bus && !(address & 1) && high_enabled ? 2 : 1;
             const unsigned shift = word_bus && (address & 1) ? 8 : 0;
@@ -117,9 +126,9 @@ inline SstTraceComparison compareSstTrace(const std::span<const Moo::Reader::Cyc
             check(result.bus, "address", e.address_latch, a.address);
         }
 
-        // SST data bytes are only meaningful on the completing T3/Tw transfer.
-        const bool expected_data = (e.t_state == 3 || e.t_state == 5) &&
-            (((e.memory_status | e.io_status) & 6) != 0 || acknowledge);
+        // The controller may already have dropped its strobes by the last Tw.
+        const bool expected_data = sstTransferComplete(e, capture_pins) &&
+            (e.t_state == 5 || ((e.memory_status | e.io_status) & 6) != 0 || acknowledge);
 
         if (expected_data) {
             check(result.bus, "data valid", true, a.data_valid);

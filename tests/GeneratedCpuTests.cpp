@@ -114,6 +114,27 @@ static void continuous(Intel::Model model) {
             "batch and individual clocks must have identical queues");
 }
 
+static void lockReleaseBeforeModRM(Intel::Model model) {
+    Intel cpu(model);
+    Bus bus;
+    initialize(cpu, bus, {});
+    // LOCK MOV AL,AL followed by ADD. Keep the ADD ModR/M byte out of the queue.
+    const std::array<uint8_t, 4> bytes{0xf0, 0x88, 0xc0, 0x00};
+    cpu.setPrefetchQueue(bytes.begin(), bytes.end());
+    bus.delay = 12;
+    for (unsigned n = 0; n < 32; ++n) {
+        const bool was_locked = bus.locked;
+        Intel::Cycle pins;
+        cpu.clockWithCycles(bus, pins);
+        if (pins.queueStatus() == uint8_t(QueueReadState::FirstByte) && pins.queueByte == 0x00) {
+            require(was_locked && bus.reads == 0, "ADD follows LOCK with its ModR/M fetch outstanding");
+            require(!pins.lock && !bus.locked, "LOCK releases on the next opcode before its ModR/M arrives");
+            return;
+        }
+    }
+    require(false, "ADD opcode reached the loader");
+}
+
 static void interrupt(Intel::Model model, bool nmi) {
     Intel cpu(model);
     Bus bus;
@@ -315,6 +336,7 @@ int main() {
     selection();
     for (const auto model : {Intel::Model::Intel8088, Intel::Model::Intel8086}) {
         continuous(model);
+        lockReleaseBeforeModRM(model);
         flagsWriteback(model);
         popfBeforeFarReturn(model);
         aluFlagsWriteback(model);

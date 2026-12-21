@@ -1011,13 +1011,6 @@ private:
     }
 
     void startInstruction() {
-        if (group_ & groupNonPrefix) {
-            segment_override_.reset();
-            f1_ = false;
-            repne_ = false;
-            lock_ = false;
-        }
-
         if (!read_prefix_) {
             instruction_ip_ = next_ip_;
             instruction_cs_ = next_cs_;
@@ -1562,6 +1555,15 @@ private:
 
             case 1:
             case 3:
+                // Retire the previous instruction's prefixes on the first-byte
+                // queue signal, even if the next ModR/M byte is still in flight.
+                if (group_ & groupNonPrefix) {
+                    segment_override_.reset();
+                    f1_ = false;
+                    repne_ = false;
+                    lock_ = false;
+                }
+
                 if (interrupt_entry_) {
                     startInterrupt();
                 }

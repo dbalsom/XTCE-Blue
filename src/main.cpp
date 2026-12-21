@@ -533,7 +533,9 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
 
         TestRunner test_runner(cpu_selection, cfg.test_mode);
         if (!cfg.test_path.empty()) {
-            test_runner.addFiles(cfg.test_path, startVal, endVal, cfg.include_tin_instruction);
+            // Named captures such as acid88.MOO.gz have no opcode prefix.
+            const bool filter_opcodes = run_test->count("--opcode-start") || run_test->count("--opcode-end");
+            test_runner.addFiles(cfg.test_path, filter_opcodes ? startVal : -1, endVal, cfg.include_tin_instruction);
             test_runner.listFiles();
         }
         const bool passed = test_runner.runAllTests(cfg.test_max);
