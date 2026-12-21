@@ -298,11 +298,14 @@ public:
     }
 
     void writeSegment(unsigned index, uint16_t value, bool from_operand = false) {
-        r[index & 3] = value;
+        // Model delayed update to CS.
+        // Observable in prefetch addresses during V30's EA JMP FAR
         if (index == CS) {
+            previous_cs_ = r[CS];
             cs_clock_ = clocks;
             cs_transfer_pending_ = from_operand;
         }
+        r[index & 3] = value;
     }
 
     // Return the byte-swapped value of AX
@@ -1304,7 +1307,8 @@ private:
     uint8_t bus_idle_clocks_ = 0;
     uint64_t index_write_clock_ = 0;
     uint64_t opr_clock_ = 0;
-    uint64_t cs_clock_ = 0;
+    uint16_t previous_cs_ = 0;
+    uint64_t cs_clock_ = uint64_t(-3);
     uint64_t pc_read_clock_ = uint64_t(-3);
     bool cs_transfer_pending_ = false;
     // Flushing stuff
@@ -2275,7 +2279,10 @@ private:
             // Prefetch qualified, initiate prefetch bus cycle
             bus_prefetch_ = true;
             bus_write_ = bus_io_ = bus_inta_ = false;
-            bus_address_ = ((uint32_t(r[CS]) << 4) + pfp_) & 0xfffff;
+            // A fetch entering T1 one clock after a CS write still uses the old segment.
+            // Observable in prefetch addresses during V30's EA JMP FAR
+            const auto fetch_cs = clocks - cs_clock_ == 1 ? previous_cs_ : r[CS];
+            bus_address_ = ((uint32_t(fetch_cs) << 4) + pfp_) & 0xfffff;
             bus_bytes_ = transferWidth(pfp_);
             bus_segment_ = CS;
             bus_generation_ = fetch_generation_;
