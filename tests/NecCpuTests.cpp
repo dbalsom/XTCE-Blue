@@ -703,7 +703,9 @@ static void prefetchOnRepInterrupt(Core::Model model) {
     bytes(cpu, 0x10000, {0xf2, 0xa4, 0xf4}); // REPNE MOVSB; HLT.
     cpu.setBusCycleCapture(true);
 
-    // V30 tin_cycle/A4 #118 shows the restart fetch before the first INTA.
+    // In tin_cycle/A4 #118 and #162 the V20 is still fetching the old stream.
+    // Its restart fetch follows both INTA cycles. The idle V30 fetches before either.
+    auto* bus = cpu.getBus();
     bool saw_restart_fetch = false;
     for (unsigned clock = 0; clock < 100; ++clock) {
         cpu.run_for(1);
@@ -713,17 +715,18 @@ static void prefetchOnRepInterrupt(Core::Model model) {
         }
         const auto status = static_cast<BusStatus>(cycle.bus_status);
         if (status == BusStatus::MemoryRead && cycle.address == 0x20010) {
-            cpu.getBus()->irq = true;
+            bus->irq = true;
         }
-        if (status == BusStatus::InstructionFetch && cycle.address == 0x10000 && cpu.getBus()->irq) {
+        if (status == BusStatus::InstructionFetch && cycle.address == 0x10000 && (bus->irq || bus->acknowledgements)) {
+            require(bus->acknowledgements == (model == Core::Model::V20 ? 2u : 0u),
+                    "REP restart fetch follows both INTA cycles on V20 and precedes both on V30");
             saw_restart_fetch = true;
         }
-        if (status == BusStatus::InterruptAcknowledge) {
-            require(saw_restart_fetch, "REP restart prefetch precedes the first interrupt acknowledge");
+        if (saw_restart_fetch && bus->acknowledgements == 2) {
             return;
         }
     }
-    require(false, "interrupted REP reaches the first interrupt acknowledge");
+    require(false, "interrupted REP issues the restart fetch and both INTA cycles");
 }
 
 static void singleStepInterruptEntry(Core::Model model) {

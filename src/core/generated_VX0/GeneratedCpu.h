@@ -617,9 +617,9 @@ public:
                 flush_delay_ = suspend_delay_;
             }
             else {
-                // An idle BIU can acknowledge a posted FLUSH on the next clock,
-                // while the target fetch still waits for arbitration.
-                flush_wait_ = posted && bus_idle_clocks_ ? FlushWait::PostedIdle : FlushWait::Arbitration;
+                // An idle BIU can signal queue empty on the next clock, *even on E**.
+                // An OPR target still has to cross to the BIU first.
+                flush_wait_ = !from_operand && bus_idle_clocks_ ? FlushWait::IdleBiu : FlushWait::Arbitration;
                 flush_delay_ = end_asserted ? 2 : 3;
                 if (end_asserted && from_alu) {
                     --flush_delay_;
@@ -1119,16 +1119,31 @@ private:
         const bool acknowledging = request_pending_ && active_request_.inta;
         if (flush_wait_ != FlushWait::None) {
             sampleFlushInterrupt(endRequested);
+            const bool arbitrate = flush_wait_ != FlushWait::Suspend;
+            const bool fetching = bus_prefetch_ && t_state_ != TState::TIdle;
+
+            // A final prefetch can start after E. Interrupt entry can overlap it
+            // through T1, or through T2 for NMI. tickBiu has advanced to the next state.
+            const bool overlap_window = t_state_ == TState::T2 ||
+                (t_state_ == TState::T3 && boundary_interrupt_ == InterruptEntry::Nmi);
+            if (arbitrate && endRequested && !flush_from_operand_ && fetching && overlap_window &&
+                boundaryHasInterrupt()) {
+                flush_overlaps_interrupt_ = true;
+                if (loader_ == Loader::Finish) {
+                    eu_suspended_ = false;
+                }
+            }
+
             if (flush_delay_) {
                 --flush_delay_;
             }
-            // INTA overlapping the old fetch holds FLUSH through both idle clocks
-            // after T4. MW only needs the wait if it missed the adjacent transfer.
-            const bool arbitrate = flush_wait_ != FlushWait::Suspend;
-            const bool idle_reset = flush_wait_ == FlushWait::PostedIdle && bus_idle_clocks_;
-            const bool wait_for_bus = acknowledging ? bus_idle_clocks_ < 2
+            // INTA can follow the last fetch directly **if its request is ready at T4**.
+            // Missing that slot holds FLUSH through both idle clocks.
+            const bool adjacent_inta = bus_prefetch_ && !bus_idle_clocks_ && !request_delay_;
+            const bool wait_for_bus = acknowledging ? !adjacent_inta && bus_idle_clocks_ < 2
                                                     : arbitrate && request_pending_ && bus_idle_clocks_ == 1;
-            if ((!flush_delay_ || idle_reset) && !(t_state_ != TState::TIdle && bus_prefetch_) && !wait_for_bus) {
+            const bool idle_reset = flush_wait_ == FlushWait::IdleBiu && bus_idle_clocks_;
+            if ((!flush_delay_ || idle_reset) && !fetching && !wait_for_bus) {
                 flush_wait_ = FlushWait::None;
                 completePrefetchFlush(flush_ip_, flush_from_operand_, flush_from_alu_);
                 if (arbitrate) {
@@ -1316,7 +1331,7 @@ private:
     {
         None,
         Arbitration,
-        PostedIdle,
+        IdleBiu,
         Suspend
     };
     FlushWait flush_wait_ = FlushWait::None;
