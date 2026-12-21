@@ -587,6 +587,12 @@ public:
             if (!operand_sync && (!end || boundaryHasInterrupt())) {
                 return true;
             }
+            // Jcc reads PC on SUSP. An idle BIU can clear the queue two clocks
+            // later while SIGMA still needs one clock for the target address.
+            // LOOP and short JMP read PC one clock later and miss this window.
+            if (end && !operand_sync && suspend_delay_ == 1 && bus_idle_clocks_ >= 2 && clocks - pc_read_clock_ == 2) {
+                return true;
+            }
             if (!suspend_delay_ && (!prefetch_suspended_ || t_state_ == TState::TIdle || !bus_prefetch_)) {
                 return true;
             }
@@ -1862,8 +1868,9 @@ private:
 
                     if (!displacement_bytes_) {
                         if (decode_info_->readEa || decode_info_->writeEa) {
-                            // Initial operand transfers include BIU request setup.
-                            ea_delay_ = 4;
+                            // ModR/M on the clock after a fetch overlaps EA setup with
+                            // the pending queue write, even if another fetch enters T1.
+                            ea_delay_ = prefetch_publish_delay_ == 1 ? 3 : 4;
                             loader_ = Loader::EaDelay;
                         }
                         else {
@@ -2099,16 +2106,17 @@ private:
     }
 
     bool eaReservesBus() const {
-        // Initial operand transfers reserve the final two EA-delay clocks.
-        if (loader_ != Loader::EaDelay || ea_delay_ > 2) {
+        if (loader_ != Loader::EaDelay) {
             return false;
         }
         if (!decode_info_->readEa && !decode_info_->writeEa) {
             return false;
         }
 
-        // A byte displacement read without a refill wait permits prefetch.
-        return displacement_bytes_ != 1 || displacement_stalled_;
+        // Initial transfers normally reserve the last two EA clocks. An unstalled
+        // disp8 allows a prefetch on the first of those clocks only.
+        const bool unstalled_disp8 = displacement_bytes_ == 1 && !displacement_stalled_;
+        return ea_delay_ <= (unstalled_disp8 ? 1 : 2);
     }
 
     // Tick the Bus Interface Unit (BIU) for one clock cycle.
