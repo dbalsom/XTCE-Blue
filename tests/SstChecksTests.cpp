@@ -399,11 +399,12 @@ static void capturedOperandAccesses(CpuType& cpu) {
                 const uint16_t offset = odd ? 0x1235 : 0x1234;
                 const bool io = opcode >= 0xec;
                 const bool write = (opcode & 2) != 0;
-                std::vector<uint8_t> code{uint8_t(opcode | unsigned(word))};
+                std::vector<uint8_t> code(io ? 1 : 3);
+                code[0] = uint8_t(opcode | unsigned(word));
 
                 if (!io) {
-                    code.push_back(uint8_t(offset));
-                    code.push_back(uint8_t(offset >> 8));
+                    code[1] = uint8_t(offset);
+                    code[2] = uint8_t(offset >> 8);
                 }
 
                 for (size_t n = 0; n < code.size(); ++n) {
