@@ -1198,6 +1198,7 @@ private:
     std::optional<uint64_t> halt_bus_earliest_, halt_wake_clock_;
     TState halt_phase_ = TState::TIdle;
     unsigned halt_fetch_clocks_ = 0, halt_refill_delay_ = 0;
+    bool halt_nmi_wait_ = false;
     uint64_t instruction_count_ = 0;
     uint16_t instruction_start_ip_ = 0, instruction_start_cs_ = 0xffff;
     bool segment_shadow_ = false;
@@ -1587,6 +1588,9 @@ private:
 
     void sampleHaltWake(bool nmi_at_decode) {
         if (intr_line_ && !halt_refill_delay_) {
+            // Remember whether a new NMI edge coincided with a masked INTR.
+            halt_nmi_wait_ = nmi_pending_ && !nmi_sampled_ && !(r[FLAGS] & IF) && !trap_pending_;
+
             // INTR restarts BIU arbitration even with IF clear or NMI pending.
             // A wake sampled during the data phase or transfer handoff delays
             // the next fetch relative to a wake sampled on an idle bus.
@@ -1623,7 +1627,20 @@ private:
             halt_fetch_clocks_ = 0;
             if (prefetch_suspended_) {
                 prefetch_suspended_ = false;
-                prefetch_start_delay_ = std::max(prefetch_start_delay_, halt_refill_delay_);
+                // During a pending queue write, prefetch can restart one clock
+                // earlier if the incoming bytes leave fewer than three queued.
+                unsigned delay = halt_refill_delay_;
+                if (delay > 1 && pending_prefetch_bytes_ && prefetch_count_ + pending_prefetch_bytes_ < 3) {
+                    --delay;
+                }
+                prefetch_start_delay_ = std::max(prefetch_start_delay_, delay);
+            }
+            // When a masked INTR and an NMI arrive together, INTR wakes the BIU.
+            // If no opcode byte is ready at that point, the EU waits one more
+            // clock before it begins servicing the NMI.
+            if (halt_nmi_wait_ && !microcodePrefetchBytes()) {
+                halt_nmi_wait_ = false;
+                return false;
             }
         }
         return true;
