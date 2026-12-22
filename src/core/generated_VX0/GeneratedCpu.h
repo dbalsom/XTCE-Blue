@@ -1131,8 +1131,8 @@ private:
 
             // A final prefetch can start after E. Interrupt entry can overlap it
             // through T1, or through T2 for NMI. tickBiu has advanced to the next state.
-            const bool overlap_window = t_state_ == TState::T2 ||
-                (t_state_ == TState::T3 && boundary_interrupt_ == InterruptEntry::Nmi);
+            const bool overlap_window =
+                t_state_ == TState::T2 || (t_state_ == TState::T3 && boundary_interrupt_ == InterruptEntry::Nmi);
             if (arbitrate && endRequested && !flush_from_operand_ && fetching && overlap_window &&
                 boundaryHasInterrupt()) {
                 flush_overlaps_interrupt_ = true;
@@ -1414,6 +1414,12 @@ private:
         microAddress = decode_info_->entry;
 
         if (decode_info_->isGroup(InstructionGroup::ModrmEntry)) {
+            // FE CALL, JMP and PUSH read the entire parent register. For example,
+            // FE E7 selects BH but jumps to BX. Stack transfers remain byte-wide.
+            if (opcode == 0xfe && operation >= 2 && op1.kind == Operand::Kind::Byte) {
+                op1 = {Operand::Kind::Word, uint8_t(modrm & 3)};
+            }
+
             microAddress = uint16_t((opcode & 8 ? 0x3000 : 0x2000) | (uint16_t(modrm) << 4));
             // These groups select their microcode entry from ModR/M through
             // an additional decode stage, rather than just selecting XI.
@@ -2321,7 +2327,6 @@ private:
             bus_prefetch_ = true;
             bus_write_ = bus_io_ = bus_inta_ = false;
             // A fetch entering T1 one clock after a CS write still uses the old segment.
-            // Observable in prefetch addresses during V30's EA JMP FAR
             const auto fetch_cs = clocks - cs_clock_ == 1 ? previous_cs_ : r[CS];
             bus_address_ = ((uint32_t(fetch_cs) << 4) + pfp_) & 0xfffff;
             bus_bytes_ = transferWidth(pfp_);
@@ -2351,6 +2356,18 @@ private:
         pins.io = bus_io_ ? strobe : 0;
     }
 
+    // FE /2 through /5 expose both bytes of OPR after a byte memory read.
+    uint16_t byteMemoryOperand() const {
+        if (!isV30()) {
+            return uint16_t(0xff00 | bus_value_);
+        }
+
+        // The inactive V30 lane retains its address bits. For odd addresses
+        // the BIU swaps the lanes to put the addressed byte in OPR's low half.
+        const uint16_t lanes = uint16_t(multiplexed_);
+        return (bus_address_ & 1) ? uint16_t((lanes << 8) | (lanes >> 8)) : lanes;
+    }
+
     void completeBusCycle() {
         eu_suspended_ = false;
         if (bus_prefetch_) {
@@ -2363,7 +2380,12 @@ private:
         }
         else {
             if (!bus_write_) {
-                request_read_data_ |= uint16_t(bus_value_ << (request_bytes_completed_ * 8));
+                if (active_request_.bytes == 1 && !bus_io_ && !bus_inta_) {
+                    request_read_data_ = byteMemoryOperand();
+                }
+                else {
+                    request_read_data_ |= uint16_t(bus_value_ << (request_bytes_completed_ * 8));
+                }
             }
 
             request_bytes_completed_ += bus_bytes_;
