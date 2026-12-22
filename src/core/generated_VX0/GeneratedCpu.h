@@ -765,10 +765,14 @@ public:
         const uint32_t mask = wordSize ? 0xffff : 0xff;
         const uint32_t sign = wordSize ? 0x8000 : 0x80;
         division_negative_ = aluCarry();
+        uint16_t quotient_bit = division_negative_ ? 0 : 1;
 
         if constexpr (alu_repeat) {
             if (alu_operation_ == Alu::Pass) {
+                // BINS uses DIV to shift B:A left. The first step after PASS shifts in zero.
+                // For 0F 30 C1 with CL=8, that bit reaches the output byte on the ninth step.
                 r[TB] = alu_old_tmp_b_;
+                quotient_bit = 0;
             }
 
             const int32_t partial = int32_t(r[TB] & mask) - (division_negative_ ? int32_t(mask + 1) : 0);
@@ -780,7 +784,7 @@ public:
             r[TB] = uint16_t((r[TB] + r[temporary]) & mask);
         }
 
-        r[TA] = uint16_t(((r[TA] << 1) | (division_negative_ ? 0 : 1)) & mask);
+        r[TA] = uint16_t(((r[TA] << 1) | quotient_bit) & mask);
         setupAlu<alu_repeat, writeFlags>(Alu::Div, temporary);
     }
 
