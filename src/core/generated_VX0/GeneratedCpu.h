@@ -694,16 +694,19 @@ public:
 
     bool aluLess() const { return bool(alu_flags_ & SF) != bool(alu_flags_ & OF); }
 
-    void captureArithmeticSign() { result_negative_ = absolute_negative_ != bool(r[TB] & (wordSize ? 0x8000 : 0x80)); }
+    // JPOS/NZ4S tests for like signs in MUL/DIV or any nonzero byte in a decimal string.
+    void captureArithmeticSign() { jpos_nz4s_ = absolute_negative_ == bool(r[TB] & (wordSize ? 0x8000 : 0x80)); }
 
     void beginDecimalString() {
         r[FLAGS] &= ~CF;
-        result_negative_ = true;
+        jpos_nz4s_ = false;
     }
 
-    void accumulateDecimalZero() { result_negative_ = result_negative_ && aluZero(); }
+    // 0F 24 skips the decimal ALU steps. BCD_ZERO still samples FLAGS.ZF,
+    // even when the last ALU result came from incrementing SI.
+    void accumulateDecimalZero() { jpos_nz4s_ |= (r[FLAGS] & ZF) == 0; }
 
-    bool nonnegativeResult() const { return !result_negative_; }
+    bool nonnegativeResult() const { return jpos_nz4s_; }
 
     bool decrementLoopCounter() { return --r[LC] != 0; }
 
@@ -735,6 +738,12 @@ public:
         return true;
     }
 
+    // Byte shifts operate on both halves of the temporary independently.
+    // After IMUL, 0F 21 exposes both shifted bytes in the SI/DI adjustment.
+    static uint32_t shiftRight(uint32_t value, bool wide) {
+        return (value >> 1) & (wide ? 0x7fff : 0x7f7f);
+    }
+
     template <bool alu_repeat, bool writeFlags = false>
     MARTY_NEC_NOINLINE void setupMul(Reg temporary) {
         if constexpr (alu_repeat) {
@@ -742,12 +751,10 @@ public:
             // that sum or the unmodified partial product before B:A shifts.
             const uint32_t mask = wordSize ? 0xffff : 0xff;
             const uint32_t high = (r[TA] & 1) ? (r[TB] & mask) | (aluCarry() ? mask + 1 : 0) : alu_old_tmp_b_ & mask;
-            // Working model for V20WIDTH's physical V20 captures: byte MUL
-            // shifts both bytes of A independently, feeding B bit 0 into
-            // bits 7 and 15. Do not discard A's upper byte on each step.
-            const uint32_t shift_mask = wordSize ? 0x7fff : 0x7f7f;
+            // Byte MUL shifts each byte of A right independently.
+            // Bit 0 of B shifts into both bit 7 and bit 15 of A.
             const uint32_t incoming_mask = wordSize ? 0x8000 : 0x8080;
-            r[TA] = uint16_t(((r[TA] >> 1) & shift_mask) | ((high & 1) ? incoming_mask : 0));
+            r[TA] = uint16_t(shiftRight(r[TA], wordSize) | ((high & 1) ? incoming_mask : 0));
             r[TB] = uint16_t(high >> 1);
         }
         setupAlu<alu_repeat, writeFlags>(Alu::Mul, temporary);
@@ -911,7 +918,7 @@ public:
                 break;
             case Alu::Shr:
                 carry = (operand & 1) != 0;
-                result = (operand & mask) >> 1;
+                result = shiftRight(operand, wide);
                 overflow = (operand & sign) != 0;
                 break;
             case Alu::Sar:
@@ -1317,7 +1324,7 @@ private:
     int32_t division_high_ = 0;
     uint16_t alu_flags_ = 0, alu_flag_mask_ = 0;
     uint16_t alu_old_tmp_b_ = 0;
-    bool absolute_negative_ = false, result_negative_ = false;
+    bool absolute_negative_ = false, jpos_nz4s_ = false;
 
     // Prefetch queue
     std::array<uint8_t, 6> prefetch_queue_{};
@@ -1671,6 +1678,9 @@ private:
         index_pending_ = false;
         read_count_ = read_head_ = 0;
         decodedAluOperation = Alu::Pass;
+        // 0F 21 enters the decimal epilogue directly. It sees NZ4S clear
+        // even after a nonzero ADD4S result or a positive IMUL product.
+        jpos_nz4s_ = false;
         // XLAT consumes the default ADD tmpA setup without an ALU micro-op.
         alu_operation_ = Alu::Add;
         alu_temporary_ = TA;
