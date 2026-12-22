@@ -623,13 +623,14 @@ public:
                 flush_delay_ = suspend_delay_;
             }
             else {
-                // An idle BIU can signal queue empty on the next clock, *even on E**.
-                // An OPR target still has to cross to the BIU first.
-                flush_wait_ = !from_operand && bus_idle_clocks_ ? FlushWait::IdleBiu : FlushWait::Arbitration;
+                // An idle BIU can clear the queue early. If a microinstruction
+                // loads PC from the ALU result and asserts E, the BIU can also
+                // flush the queue during an operand transfer. Any outstanding
+                // prefetch must finish writing to the queue first.
+                const bool early_reset = (!from_operand && bus_idle_clocks_) ||
+                                         (end_asserted && from_alu && !fetching && !pending_prefetch_bytes_);
+                flush_wait_ = early_reset ? FlushWait::EarlyReset : FlushWait::Arbitration;
                 flush_delay_ = end_asserted ? 2 : 3;
-                if (end_asserted && from_alu) {
-                    --flush_delay_;
-                }
             }
             flush_ip_ = r[IP];
             flush_from_operand_ = from_operand;
@@ -1148,15 +1149,15 @@ private:
             const bool adjacent_inta = bus_prefetch_ && !bus_idle_clocks_ && !request_delay_;
             const bool wait_for_bus = acknowledging ? !adjacent_inta && bus_idle_clocks_ < 2
                                                     : arbitrate && request_pending_ && bus_idle_clocks_ == 1;
-            const bool idle_reset = flush_wait_ == FlushWait::IdleBiu && bus_idle_clocks_;
-            if ((!flush_delay_ || idle_reset) && !fetching && !wait_for_bus) {
+            if ((!flush_delay_ || flush_wait_ == FlushWait::EarlyReset) && !fetching && !wait_for_bus) {
                 flush_wait_ = FlushWait::None;
                 completePrefetchFlush(flush_ip_, flush_from_operand_, flush_from_alu_);
                 if (arbitrate) {
-                    // Keep the remaining arbitration clocks after an early queue reset.
-                    // A SIGMA target also needs at least one clock before fetch.
-                    prefetch_start_delay_ =
-                        std::max<unsigned>({prefetch_start_delay_, flush_delay_, flush_from_alu_ ? 1u : 0u});
+                    // The FLUSH delay counts down while an outstanding prefetch
+                    // completes. If the delay has expired, the BIU can begin
+                    // refetching the interrupted REP instruction before the
+                    // interrupt microcode suspends prefetching (SUSP).
+                    prefetch_start_delay_ = std::max<unsigned>(prefetch_start_delay_, flush_delay_);
                 }
             }
         }
@@ -1337,7 +1338,7 @@ private:
     {
         None,
         Arbitration,
-        IdleBiu,
+        EarlyReset,
         Suspend
     };
     FlushWait flush_wait_ = FlushWait::None;
