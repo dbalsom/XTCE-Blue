@@ -58,7 +58,7 @@ inline uint8_t translate_SDL_key(SDL_Keycode code, bool pressed) {
         case SDLK_EQUALS: sc = 0x0D; break;      // =
         case SDLK_LEFTBRACKET: sc = 0x1A; break; // [
         case SDLK_RIGHTBRACKET: sc = 0x1B; break;// ]
-        case SDLK_BACKSLASH: sc = 0x2B; break;   // \
+        case SDLK_BACKSLASH: sc = 0x2B; break;
         case SDLK_SEMICOLON: sc = 0x27; break;   // ;
         case SDLK_APOSTROPHE: sc = 0x28; break;       // '
         case SDLK_COMMA: sc = 0x33; break;       // ,
