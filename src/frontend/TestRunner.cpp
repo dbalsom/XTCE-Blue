@@ -109,10 +109,11 @@ bool TestRunner::runTestFile(const std::filesystem::path& filepath, size_t max_t
     std::cout << "========================================\n";
     const auto header = reader.GetHeader();
     const auto version = header.GetVersion();
+    const bool nec = cpuFamily(selection_.model) == CpuFamily::Nec;
     replay_capture_ = header.GetVersionU16() >= 0x0102;
-    // V30 tin_instruction starts with any initially high INTR/NMI already pending.
-    // The V20 v2 mirror applies those same levels after the recorded clock.
-    interrupts_at_entry_ = selection_.model == CpuModel::NecV30 && std::ranges::any_of(filepath, isInstructionTimed);
+    // In NEC tin_instruction captures, INTR/NMI are asserted one clock before
+    // the first queue read. With a prefetched opcode that edge precedes clock 0.
+    interrupts_at_entry_ = nec && std::ranges::any_of(filepath, isInstructionTimed);
     std::cout << "Version: " << static_cast<int>(version.first) << "." << static_cast<int>(version.second) << "\n";
     std::cout << "CPU: " << header.cpu_name << "\n";
     std::cout << "Test Count: " << header.test_count << "\n";
@@ -125,7 +126,7 @@ bool TestRunner::runTestFile(const std::filesystem::path& filepath, size_t max_t
         return false;
     }
     ++total_files_run_;
-    if (cpuFamily(selection_.model) == CpuFamily::Nec) {
+    if (nec) {
         return runCases<NecCpu>(reader, filepath, max_tests);
     }
     if (selection_.execution == CpuExecution::Generated) {
