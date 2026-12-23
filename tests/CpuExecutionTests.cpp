@@ -32,6 +32,28 @@ static void initialize(Core& cpu, std::initializer_list<uint8_t> program) {
 }
 
 template<class Core>
+static void dasAfterWordAdd(Core& cpu) {
+    initialize(cpu, {0x01, 0xc0, 0x2f, 0xf4}); // ADD AX,AX; DAS; HLT
+    cpu.setRegister(Register::AX, 0x0a30);
+    cpu.run_for(100);
+    // ADD leaves a nonzero tmpaH. AL=60h and both adjustment flags are clear.
+    require(cpu.getRegister(Register::AX) == 0x1460, "DAS must ignore tmpaH left by ADD");
+    require((cpu.getRegister(Register::FLAGS) & 0x0011) == 0, "DAS must leave CF and AF clear");
+}
+
+template<class Core>
+static void byteMemoryRead(Core& cpu, uint16_t expected_opr) {
+    initialize(cpu, {0xa0, 0x00, 0x02, 0xf4}); // MOV AL,[0200h]; HLT
+    cpu.setRegister(Register::DS, 0);
+    cpu.setRegister(Register::AX, 0xa512);
+    cpu.getBus()->ram()[0x0200] = 0x40;
+    cpu.getBus()->ram()[0x0201] = 0x78;
+    cpu.run_for(80);
+    require(cpu.getRegister(Register::AX) == 0xa540, "byte load must preserve AH");
+    require(cpu.getRegister(Register::OPR) == expected_opr, "byte load must latch the CPU-specific OPR high byte");
+}
+
+template<class Core>
 static void jumpThroughByteRegister(Core& cpu) {
     // Undefined FE /4 exposes the whole register operand as the jump target.
     for (const uint8_t modrm : {0xe0, 0xe4}) { // JMP AL, JMP AH
@@ -72,11 +94,7 @@ static void cliBlocksPendingIntr(Core& cpu) {
 
 template<class Core>
 static void segmentLoadTrapShadow(Core& cpu) {
-    const std::initializer_list<uint8_t> programs[] = {
-        {0x8e, 0xd8, 0x43, 0x43}, // MOV DS,AX; INC BX; INC BX
-        {0x07, 0x43, 0x43},       // POP ES; INC BX; INC BX
-    };
-    for (const auto program : programs) {
+    auto check = [&](std::initializer_list<uint8_t> program, uint16_t expectedBX) {
         initialize(cpu, program);
         cpu.setRegister(Register::BX, 0);
         cpu.setRegister(Register::FLAGS, 0xf102); // TF set
@@ -84,11 +102,18 @@ static void segmentLoadTrapShadow(Core& cpu) {
         ram[4] = 0;
         ram[5] = 1;
         ram[6] = ram[7] = 0;
-        cpu.setBreakpoint(0, 0x100); // INT 1 handler
-        require(cpu.run_for(300) == Core::RunResult::BreakpointHit && cpu.getRegister(Register::BX) == 1,
+        ram[0x100] = 0xf4; // Let the final stack write complete in the INT 1 handler.
+        cpu.run_for(300);
+        require(cpu.getRegister(Register::CS) == 0 && cpu.getRegister(Register::BX) == expectedBX,
+                "a deferred single-step must reach INT 1 even when the next instruction is HLT");
+        const auto stack = 0x20000 + cpu.getRegister(Register::SP);
+        require(ram[stack] == program.size() && ram[stack + 1] == 0,
                 "a segment load must defer single-step through exactly one following instruction");
-        cpu.clearBreakpoint();
-    }
+    };
+    check({0x8e, 0xd8, 0x43}, 1); // MOV DS,AX; INC BX
+    check({0x07, 0x43}, 1);       // POP ES; INC BX
+    check({0x8e, 0xd8, 0xf4}, 0); // MOV DS,AX; HLT
+    check({0x07, 0xf4}, 0);       // POP ES; HLT
 }
 
 template<class Core>
@@ -152,29 +177,40 @@ static void haltWakeTiming8088() {
     }
 }
 
-template<class Core>
-static void haltEntry8086(Core& cpu) {
-    struct Case {
-        std::array<uint8_t, 6> queue;
-        int intr, nmi, haltT1, firstInterruptBusCycle;
-    };
-    // Cycles are relative to the first QS pulse. Drive the pins after sampling
-    // each clock, just as the 8086 TIN hardware harness does. -1 means absent.
-    const Case cases[] = {
-        {{0x40, 0xf4, 0x90, 0x90, 0x90, 0x90},  5, -1, -1, 11}, // 4694: INC AX; HLT
-        {{0x43, 0xf4, 0x90, 0x90, 0x90, 0x90},  6, -1,  9, 12}, //  306: INC BX; HLT
-        {{0x47, 0xf4, 0x90, 0x90, 0x90, 0x90}, -1,  4, -1, 16}, //  784: INC DI; HLT
-        {{0x46, 0xf4, 0x90, 0x90, 0x90, 0x90}, -1,  5,  9, 17}, // 1948: INC SI; HLT
-        {{0x80, 0xf1, 0xb0, 0xf4, 0x90, 0x90},  4, -1, -1, 10}, //   96: XOR CL,B0; HLT
-        {{0x42, 0xf4, 0x90, 0x90, 0x90, 0x90}, 76, 76,  9, 82}, //  497: INTR before NMI qualifies
-    };
+template<size_t QueueLen>
+struct HaltEntryCase {
+    std::array<uint8_t, QueueLen> queue;
+    int intr, nmi, haltT1, firstInterruptBusCycle;
+    int lastPrefetch = -1;
+};
+
+// Clocks are relative to the first QS pulse. The TIN harness drives the
+// interrupt pins after sampling each clock. A missing event is marked -1.
+static constexpr HaltEntryCase<4> haltCases8088[] = {
+    // The fetch overlapping HLT leaves two bytes after SHL and three after DEC.
+    // With the same NMI edge, the latter delays the next prefetch by one clock.
+    {{0xd0, 0xe3, 0xf4, 0x90}, -1,  1, -1, 12, 8}, // 2676: SHL BL,1; HLT
+    {{0x49, 0xf4, 0x90, 0x90}, -1,  1, -1, 13, 9}, //  124: DEC CX; HLT
+    {{0x8a, 0xcf, 0xf4, 0x90},  3, -1, -1, 10, 2}, // 2984: MOV CL,BH; HLT
+};
+
+static constexpr HaltEntryCase<6> haltCases8086[] = {
+    {{0x40, 0xf4, 0x90, 0x90, 0x90, 0x90},  5, -1, -1, 11}, // 4694: INC AX; HLT
+    {{0x43, 0xf4, 0x90, 0x90, 0x90, 0x90},  6, -1,  9, 12}, //  306: INC BX; HLT
+    {{0x47, 0xf4, 0x90, 0x90, 0x90, 0x90}, -1,  4, -1, 16}, //  784: INC DI; HLT
+    {{0x46, 0xf4, 0x90, 0x90, 0x90, 0x90}, -1,  5,  9, 17}, // 1948: INC SI; HLT
+    {{0x80, 0xf1, 0xb0, 0xf4, 0x90, 0x90},  4, -1, -1, 10}, //   96: XOR CL,B0; HLT
+    {{0x42, 0xf4, 0x90, 0x90, 0x90, 0x90}, 76, 76,  9, 82}, //  497: INTR before NMI qualifies
+};
+
+static void haltEntry(auto& cpu, const auto& cases) {
     for (const auto& test : cases) {
         initialize(cpu, {});
         cpu.getBus()->reset();
         cpu.setBusCycleCapture(true);
         cpu.setRegister(Register::FLAGS, test.intr < 0 ? 0xf002 : 0xf202);
         cpu.setPrefetchQueue(test.queue);
-        int cycle = -1, halt = -1, firstInterrupt = -1;
+        int cycle = -1, halt = -1, firstInterrupt = -1, lastPrefetch = -1;
         bool consumedHlt = false;
         for (int clock = 0; clock < 128; ++clock) {
             cpu.run_for(1);
@@ -184,6 +220,9 @@ static void haltEntry8086(Core& cpu) {
             }
             ++cycle;
             consumedHlt = consumedHlt || (pins.queue_status == QueueReadState::FirstByte && pins.queue_byte == 0xf4);
+            if (pins.ale && pins.bus_status == uint8_t(BusStatus::InstructionFetch)) {
+                lastPrefetch = cycle;
+            }
             if (pins.ale && pins.bus_status == uint8_t(BusStatus::Halt)) {
                 require(halt == -1, "HLT must produce at most one HALT T1");
                 halt = cycle;
@@ -205,6 +244,9 @@ static void haltEntry8086(Core& cpu) {
         }
         require(consumedHlt && halt == test.haltT1 && firstInterrupt == test.firstInterruptBusCycle,
                 "HALT indication and interrupt bus cycle must match the capture");
+        if (test.lastPrefetch >= 0) {
+            require(lastPrefetch == test.lastPrefetch, "HLT wake-up prefetch must respect queue occupancy");
+        }
     }
 }
 
@@ -600,6 +642,15 @@ int main() {
     xtce::generated::Cpu<SstBus> generated8088;
     Cpu<SstBus, uint16_t, 6> interpreted8086;
     xtce::generated::Cpu<SstBus> generated8086(marty::intel::GeneratedCpu::Model::Intel8086);
+    dasAfterWordAdd(interpreted8088);
+    dasAfterWordAdd(generated8088);
+    dasAfterWordAdd(interpreted8086);
+    dasAfterWordAdd(generated8086);
+    // The 8086 retains the undriven address lane. The 8088 fills the high byte with ones.
+    byteMemoryRead(interpreted8086, 0x0240);
+    byteMemoryRead(generated8086, 0x0240);
+    byteMemoryRead(interpreted8088, 0xff40);
+    byteMemoryRead(generated8088, 0xff40);
     jumpThroughByteRegister(interpreted8086);
     jumpThroughByteRegister(generated8086);
     jumpThroughByteRegister(interpreted8088);
@@ -612,8 +663,10 @@ int main() {
     cliBlocksPendingIntr(generated8088);
     cliBlocksPendingIntr(interpreted8086);
     cliBlocksPendingIntr(generated8086);
-    haltEntry8086(interpreted8086);
-    haltEntry8086(generated8086);
+    haltEntry(interpreted8086, haltCases8086);
+    haltEntry(generated8086, haltCases8086);
+    haltEntry(interpreted8088, haltCases8088);
+    haltEntry(generated8088, haltCases8088);
     haltWakeTiming8088<Cpu<SstBus>>();
     haltWakeTiming8088<xtce::generated::Cpu<SstBus>>();
     interpretedCycleLogUsesCpuQueue();

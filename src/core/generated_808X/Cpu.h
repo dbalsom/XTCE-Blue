@@ -315,8 +315,7 @@ private:
         cycle_snapshot_.segment_status = pins.segment;
         cycle_snapshot_.memory_status = pins.memory;
         cycle_snapshot_.io_status = pins.io;
-        cycle_snapshot_.data_valid = (pins.t == TState::T3 || pins.t == TState::TWait) &&
-            pins.ready && static_cast<BusStatus>(pins.status) == BusStatus::Passive;
+        cycle_snapshot_.data_valid = (pins.t == TState::T3 || pins.t == TState::TWait) && pins.ready;
         cycle_snapshot_.data = pins.data;
         cycle_snapshot_.queue_status = static_cast<QueueReadState>(pins.queueStatus());
         cycle_snapshot_.queue_byte = pins.queueByte;

@@ -6,6 +6,7 @@ target_sources(${EXECUTABLE_NAME} PRIVATE
     keyboard.h
     SingleStep.h
     SstComparison.h
+    SstReplay.h
     TestRunner.cpp
     TestRunner.h
 )
