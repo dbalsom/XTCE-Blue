@@ -250,8 +250,13 @@ private:
             return;
         }
         const auto signals = cycle_logging_ ? cycleLogBusSignals() : CycleLogBusSignals{};
-        const auto pins = core_.clock(host);
+        auto pins = core_.clock(host);
         if (capture_cycles_ || cycle_logging_) {
+            // The BIU only samples READY on active bus cycles. It is still
+            // visible on the bus during idle clocks in a pin capture.
+            if (pins.t == TState::TIdle) {
+                pins.ready = host.ready();
+            }
             cycle_snapshot_ = {};
             cycle_snapshot_.phase = pins.t;
             cycle_snapshot_.ale = pins.ale;

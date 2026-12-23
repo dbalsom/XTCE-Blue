@@ -94,14 +94,22 @@ SingleStepTest CPU test suites, 100%, for every cycle trace, including all undef
 You can run a SST suite with `run-tests --test-path <file-or-directory> --test-max 0`.
 For every CPU core, `--test-mode architecture` checks registers, all FLAGS bits,
 final RAM, and the ordered memory and I/O accesses. `--test-mode cycles` also
-checks clock timing and bus/queue signals. The V20, V30 and 8086 runners replay
-MOO 1.2 captures through the recorded instruction boundaries, including
-multi-instruction sequences and cycle-timed interrupt inputs.
+checks clock timing and bus/queue signals.
+
+All cores replay MOO 1.2 captures through the recorded instruction boundaries,
+including multi-instruction sequences and cycle-timed interrupts. In both modes
+the runner drives `READY` from the first recorded clock, so the CPU inserts
+wait states for stalled transfers. Each `INTA` read returns the low byte
+recorded when that transfer completed. For example, Acid88 supplies `FFh`
+on the first acknowledge and `08h` on the second. Older files run with
+`READY` high and use the default `20h` interrupt response.
+Omit `--opcode-start` and `--opcode-end` for named captures such as Acid88.
 
 For the Intel 8086 v2 corpus, select either 8086 core and point the runner at
 `v2` or `v2_undefined`.
 
 ```sh
+xtce-blue --cpu-model 8088 run-tests --test-path /path/to/8088/v3/acid88/acid88.MOO.gz --test-mode cycles --test-max 0
 xtce-blue --cpu-model 8086 run-tests --test-path /path/to/8086/v2 --test-mode cycles --test-max 0
 xtce-blue --cpu-model 8086 run-tests --test-path /path/to/8086/v2_undefined --test-mode cycles --test-max 0
 xtce-blue --cpu-model v30 run-tests --test-path /path/to/v30/v1/full --test-mode cycles --test-max 0

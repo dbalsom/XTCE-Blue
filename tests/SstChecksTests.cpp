@@ -5,6 +5,7 @@
 #include "../src/core/test_support/SstBus.h"
 #include "../src/frontend/SingleStep.h"
 #include "../src/frontend/SstComparison.h"
+#include "../src/frontend/SstReplay.h"
 
 #include <algorithm>
 #include <array>
@@ -252,6 +253,70 @@ static void operandAccesses() {
     require(!compareSstAccesses(cycles, accesses, true).empty(), "upper byte is validated");
 }
 
+template<class CpuType>
+static void intelWaitedRead(CpuType& cpu) {
+    for (const bool ready_at_t2 : {true, false}) {
+        cpu.reset();
+        auto& bus = *cpu.getBus();
+        bus.reset();
+        bus.capture = true;
+        cpu.setRegister(Register::CS, 0);
+        cpu.setRegister(Register::PC, 0);
+        cpu.setRegister(Register::DX, 0x80);
+        bus.setMemory(0, 0xec); // IN AL,DX
+        cpu.setPrefetchQueue({});
+        cpu.setBusCycleCapture(true);
+
+        auto clock = [&](bool ready) {
+            bus.ready_line = ready;
+            cpu.run_for(1);
+            return cpu.getBusCycle();
+        };
+        CpuBusCycle t1;
+        for (unsigned i = 0; i < 64; ++i) {
+            t1 = clock(true);
+            if (t1.ale && t1.bus_status == uint8_t(BusStatus::IoRead)) {
+                break;
+            }
+        }
+        require(t1.ale && t1.address == 0x80, "IN starts a port read");
+        const auto t2 = clock(ready_at_t2);
+        const auto t3 = clock(false);
+        const auto tw = clock(false);
+        require(bus.accesses.empty() && !t3.data_valid && !tw.data_valid, "a stalled read does not consume data");
+        const auto last_tw = clock(true);
+        const auto t4 = clock(true);
+
+        // Status follows the T2 sample. IORC persists for one more clock after S2:S0 goes passive.
+        const uint8_t status = uint8_t(ready_at_t2 ? BusStatus::Passive : BusStatus::IoRead);
+        const uint8_t strobe = ready_at_t2 ? 0 : 4;
+        require(t2.io_status == 4 && t3.io_status == 4 && t3.bus_status == status, "T3 status and IORC");
+        for (const auto& wait : {tw, last_tw}) {
+            require(wait.phase == TState::TWait && wait.bus_status == status && wait.io_status == strobe,
+                    "Tw retains the status and IORC selected by T2 READY");
+        }
+        require(last_tw.data_valid && last_tw.data == 0xff && t4.phase == TState::T4 &&
+                t4.bus_status == uint8_t(BusStatus::Passive) && !t4.io_status, "read completes on the last Tw");
+
+        std::vector<Moo::Reader::Cycle> cycles{
+            cycle(true, 0x80, 4, 0, 0, 0, 1, 1, 0, 0),
+            cycle(false, 0, 2, 0, 4, 0, 1, 2, 0, 0),
+            cycle(false, 0, 2, 0, 4, 0x11, status, 3, 0, 0),
+            cycle(false, 0, 2, 0, strobe, 0x22, status, 5, 0, 0),
+            cycle(false, 0, 2, 0, strobe, 0xff, status, 5, 0, 0)};
+        cycles[0].pin_bitfield0.ready = cycles[4].pin_bitfield0.ready = 1;
+        cycles[1].pin_bitfield0.ready = ready_at_t2;
+        for (auto& c : cycles) {
+            c.pin_bitfield0.lock = 1;
+        }
+        const std::array pins{t1, t2, t3, tw, last_tw};
+        require(compareSstAccesses(cycles, bus.accesses, false, true).empty(), "only the final Tw supplies the I/O byte");
+        require(compareSstTrace(cycles, pins, false, true).bus.empty(), "waited read matches the pin capture");
+        cycles.back().data_bus ^= 1;
+        require(!compareSstTrace(cycles, pins, false, true).bus.empty(), "check the final Tw even after IORC drops");
+    }
+}
+
 static void interruptAcknowledgeTrace() {
     // The TIN harness drives 20h on the low data lane at T3 of INTA.
     std::vector<Moo::Reader::Cycle> cycles{
@@ -278,6 +343,38 @@ static void interruptAcknowledgeTrace() {
     pins[1].data ^= 1;
     pins[1].locked = false;
     require(!compareSstTrace(cycles, pins, true, true).bus.empty(), "INTA checks the active-low LOCK pin");
+}
+
+static void interruptAcknowledgeReplay() {
+    Cpu<SstBus> cpu;
+    cpu.reset();
+    auto& bus = *cpu.getBus();
+    cpu.setRegister(Register::CS, 0x1000);
+    cpu.setRegister(Register::FLAGS, 0xf202);
+    bus.setMemory(0x10000, 0xf4); // HLT
+    bus.setMemory(0x42 * 4 + 3, 0x20); // Vector 42h points to 2000:0000.
+    bus.setMemory(0x20000, 0x90);
+    cpu.setBusCycleCapture(true);
+
+    // Wake HLT with INTR and stretch the second acknowledge by one clock.
+    Moo::Reader::Test test{};
+    auto& cycles = test.cycles;
+    cycles.resize(35);
+    cycles[5].queue_op_status = 1;
+    cycles[27] = cycles[31] = cycle(true, 0, 0, 0, 0, 0, 0, 1, 0, 0);
+    cycles[29] = cycle(false, 0, 2, 0, 0, 0x73, 7, 3, 0, 0);
+    cycles[33] = cycle(false, 0, 2, 0, 0, 0x99, 7, 3, 0, 0);
+    cycles[34] = cycle(false, 0, 2, 0, 0, 0x42, 7, 5, 0, 0);
+    for (size_t i = 0; i < cycles.size(); ++i) {
+        cycles[i].pin_bitfield0.ready = i != 33;
+        cycles[i].pin_bitfield0.intr = i >= 20 && i < 34;
+    }
+
+    std::vector<CpuBusCycle> trace;
+    const auto step = replaySstCapture(cpu, test, trace);
+    require(step.completed && trace.size() > 34 && trace[29].data == 0x73 && !trace[33].data_valid &&
+            trace[34].data == 0x42, "each INTA uses its own byte on the clock that completes the read");
+    require(cpu.getRegister(Register::CS) == 0x2000, "the second INTA byte selects the handler");
 }
 
 static void v30IncInterruptBoundary() {
@@ -377,6 +474,42 @@ static void v30StiWriteback() {
 }
 
 template<class CpuType>
+static void readyReplay(CpuType& cpu) {
+    for (const bool prefetched : {false, true}) {
+        cpu.reset();
+        auto& bus = *cpu.getBus();
+        bus.ready_line = false;
+        bus.reset();
+        require(bus.ready(), "READY resets high between captures");
+        cpu.setRegister(Register::CS, 0);
+        cpu.setRegister(Register::PC, 0);
+        std::fill_n(bus.ram(), 8, 0x90);
+
+        // End the input while READY is low. A delayed fetch must still finish.
+        Moo::Reader::Test test{};
+        test.cycles.resize(4);
+        test.cycles[1].pin_bitfield0.ready = 1;
+        if (prefetched) {
+            test.init_state.queue.bytes = {0x90, 0x90, 0x90, 0x90};
+            test.cycles[0].queue_op_status = 1;
+        }
+        cpu.setPrefetchQueue(test.init_state.queue.bytes);
+        cpu.setBusCycleCapture(true);
+
+        std::vector<CpuBusCycle> trace;
+        const auto step = replaySstCapture(cpu, test, trace);
+        require(step.completed && trace.size() >= 2, "READY replay reaches the next opcode");
+        require(!trace[0].ready && trace[1].ready, "READY starts at the first captured clock");
+        if (!prefetched) {
+            require(trace.size() >= 6 && trace[2].phase == TState::T3 && !trace[2].data_valid &&
+                    trace[3].phase == TState::TWait && !trace[3].data_valid &&
+                    trace[4].phase == TState::TWait && trace[4].ready && trace[4].data_valid &&
+                    trace[5].phase == TState::T4, "low READY stretches the first fetch by two clocks");
+        }
+    }
+}
+
+template<class CpuType>
 static void capturedOperandAccesses(CpuType& cpu) {
     for (const uint8_t opcode : {0xa0, 0xa2, 0xec, 0xee}) {
         for (const bool word : {false, true}) {
@@ -443,18 +576,25 @@ static void capturedOperandAccesses(CpuType& cpu) {
 }
 
 static void sharedSstBus() {
+    auto check = [](auto& cpu) {
+        if constexpr (!std::is_same_v<std::remove_cvref_t<decltype(cpu)>, xtce::nec::Cpu<SstBus>>) {
+            intelWaitedRead(cpu);
+        }
+        readyReplay(cpu);
+        capturedOperandAccesses(cpu);
+    };
     Cpu<SstBus> interpreted;
-    capturedOperandAccesses(interpreted);
+    check(interpreted);
     Cpu<SstBus, uint16_t, 6> interpreted8086;
-    capturedOperandAccesses(interpreted8086);
+    check(interpreted8086);
     for (const auto model : {marty::intel::GeneratedCpu::Model::Intel8088,
                             marty::intel::GeneratedCpu::Model::Intel8086}) {
         xtce::generated::Cpu<SstBus> cpu(model);
-        capturedOperandAccesses(cpu);
+        check(cpu);
     }
     for (const auto model : {marty::nec::GeneratedCpu::Model::V20, marty::nec::GeneratedCpu::Model::V30}) {
         xtce::nec::Cpu<SstBus> cpu(model, true);
-        capturedOperandAccesses(cpu);
+        check(cpu);
     }
 }
 
@@ -464,6 +604,7 @@ int main() {
     daaTraces();
     operandAccesses();
     interruptAcknowledgeTrace();
+    interruptAcknowledgeReplay();
     v30IncInterruptBoundary();
     v30StiWriteback();
     sharedSstBus();

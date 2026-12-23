@@ -3,6 +3,7 @@
 #include <format>
 
 #include "SstComparison.h"
+#include "SstReplay.h"
 #include "TestRunner.h"
 
 #include <ranges>
@@ -166,40 +167,6 @@ bool TestRunner::runCases(Moo::Reader& reader, const std::filesystem::path& file
     return file_ok;
 }
 
-// Empty-queue captures start at the first code fetch. Prefetched captures
-// start at the first QS pulse. Count opcode/prefix pulses to include setup
-// instructions and the trailing NOPs used to expose delayed interrupts.
-template<class CpuType>
-static SingleStepResult replayCapture(CpuType& cpu, const Moo::Reader::Test& test, std::vector<CpuBusCycle>& trace) {
-    const auto& cycles = test.cycles;
-    auto remaining = std::ranges::count(cycles, 1, &Moo::Reader::Cycle::queue_op_status);
-    const bool prefetched = !test.init_state.queue.bytes.empty();
-    const int limit = static_cast<int>(cycles.size()) + 256;
-    cpu.setBusyLine(cycles.front().pin_bitfield0.busy);
-    for (int clock = 1; clock <= limit; ++clock) {
-        cpu.run_for(1);
-        const auto& pins = cpu.getBusCycle();
-        const bool first = pins.queue_status == QueueReadState::FirstByte;
-        if (trace.empty() && !(prefetched ? first : pins.ale)) {
-            continue;
-        }
-        if (first && remaining-- == 0) {
-            if constexpr (requires { cpu.finishEuWriteback(); }) {
-                cpu.finishEuWriteback();
-            }
-            return {clock, true, static_cast<int>(trace.size())};
-        }
-        const auto i = trace.size();
-        trace.push_back(pins);
-        if (i < cycles.size()) {
-            cpu.getBus()->irq = cycles[i].pin_bitfield0.intr;
-            cpu.setNmiLine(cycles[i].pin_bitfield0.nmi);
-            cpu.setBusyLine(cycles[i].pin_bitfield0.busy);
-        }
-    }
-    return {limit, false, static_cast<int>(trace.size())};
-}
-
 template<class CpuType>
 SingleStepResult TestRunner::executeSstCase(CpuType& cpu, const Moo::Reader::Test& test, bool logging,
                                             std::vector<CpuBusCycle>& trace) const {
@@ -240,7 +207,7 @@ SingleStepResult TestRunner::executeSstCase(CpuType& cpu, const Moo::Reader::Tes
             cpu.getBus()->irq = inputs.intr;
             cpu.setNmiLine(inputs.nmi);
         }
-        return replayCapture(cpu, test, trace);
+        return replaySstCapture(cpu, test, trace);
     }
     return runSingleStepObserved(cpu, test.bytes.size(), [&](int) { trace.push_back(cpu.getBusCycle()); });
 }
@@ -264,7 +231,7 @@ bool TestRunner::runTest(CpuType& cpu, const Moo::Reader::Test& test, const std:
         bus.clear();
         queue.clear();
     }
-    const auto accesses = compareSstAccesses(test.cycles, cpu.getBus()->accesses, word_bus);
+    const auto accesses = compareSstAccesses(test.cycles, cpu.getBus()->accesses, word_bus, replay_capture_);
     if (!accesses.empty()) { bus = accesses; }
 
     bool reg_failed = false;
