@@ -790,8 +790,12 @@ private:
         const uint8_t H = (DH >> 2) & 1;
         sel_ = drv;
         const auto& d = drives_[drv];
-        if (!d.have_disk || !d.ready || !d.motor_on || d.write_protected) {
+        if (!d.have_disk || !d.ready || !d.motor_on) {
             endError(d.cylinder, H, 1, N, true);
+            return;
+        }
+        if (d.write_protected) {
+            endError(d.cylinder, H, 1, N, true, true);
             return;
         }
         // treat format as DMA write of one track worth of data
@@ -823,7 +827,7 @@ private:
             ((H & 1) ? ST0_HEAD_ADDRESS : 0);
 
         if (write_protect) {
-            st1_ = ST1_NOT_WRITABLE | ST1_NO_DATA;
+            st1_ = ST1_NOT_WRITABLE;
         }
         else {
             st1_ = write ? ST1_DATA_ERROR : ST1_NO_DATA;
