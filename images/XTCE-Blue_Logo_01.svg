@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg width="100%" height="100%" viewBox="0 0 262 137" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" xmlns:affinity="https://www.affinity.studio/" style="fill-rule:evenodd;clip-rule:evenodd;">
+    <g transform="matrix(1,0,0,1,8,8)">
+        <path d="M0,0L22,0L64,84L42,84L0,0Z" style="fill:rgb(75,154,255);"/>
+        <clipPath id="_clip1">
+            <rect x="0" y="42" width="65" height="42"/>
+        </clipPath>
+        <g clip-path="url(#_clip1)">
+            <path d="M0,0L22,0L64,84L42,84L0,0Z" style="fill:url(#_Linear2);fill-rule:nonzero;"/>
+        </g>
+        <path d="M0,84L42,0L120,0L120,20L100,20L100,84L79,84L79,20L53,20L22,84L0,84Z" style="fill:rgb(152,208,255);"/>
+        <g transform="matrix(1,0,0,1,125,0)">
+            <path d="M54,0L29,0C9.667,0 0,9.667 0,29L0,55C0,74.333 9.667,84 29,84L54,84L54,65L29,65C22.333,65 19,61.333 19,54L19,30C19,22.667 22.333,19 29,19L54,19L54,0Z" style="fill:rgb(75,154,255);"/>
+        </g>
+        <g transform="matrix(1,0,0,1,186,0)">
+            <path d="M12,0L60,0L60,18L17,18L17,33L51,33L51,51L17,51L17,66L60,66L60,84L12,84C4,84 0,80 0,72L0,12C0,4 4,0 12,0Z" style="fill:rgb(75,154,255);"/>
+        </g>
+        <g transform="matrix(1,0,0,1,0,-3.316455)">
+            <path d="M0,98L246,98" style="fill:none;fill-rule:nonzero;stroke:rgb(128,154,183);stroke-opacity:0.65;stroke-width:1.8px;"/>
+        </g>
+        <g transform="matrix(1,0,0,1,0,-4.145569)">
+            <g transform="matrix(1,0,0,1,1.25,109)">
+                <path d="M0,0L8,0C12,0 14,1.433 14,4.3C14,7.1 12,8.5 8,8.5C12.667,8.5 15,10 15,13C15,16.333 12.667,18 8,18L0,18L0,0ZM0,8.5L8,8.5" style="fill:none;fill-rule:nonzero;stroke:rgb(128,154,183);stroke-width:2.5px;stroke-linejoin:round;"/>
+            </g>
+            <g transform="matrix(1,0,0,1,77.4167,109)">
+                <path d="M0,0L0,18L15,18" style="fill:none;fill-rule:nonzero;stroke:rgb(128,154,183);stroke-width:2.5px;stroke-linejoin:round;"/>
+            </g>
+            <g transform="matrix(1,0,0,1,153.5833,109)">
+                <path d="M0,0L0,12C0,16 2.5,18 7.5,18C12.5,18 15,16 15,12L15,0" style="fill:none;fill-rule:nonzero;stroke:rgb(128,154,183);stroke-width:2.5px;stroke-linejoin:round;"/>
+            </g>
+            <g transform="matrix(1,0,0,1,229.75,109)">
+                <path d="M15,0L0,0L0,18L15,18M0,8.5L12,8.5" style="fill:none;fill-rule:nonzero;stroke:rgb(128,154,183);stroke-width:2.5px;stroke-linejoin:round;"/>
+            </g>
+        </g>
+    </g>
+    <defs>
+        <linearGradient id="_Linear2" x1="0" y1="0" x2="1" y2="0" gradientUnits="userSpaceOnUse" gradientTransform="matrix(15,7.5,-7.5,15,64,0)"><stop offset="0" style="stop-color:rgb(16,93,162);stop-opacity:1"/><stop offset="0.25" style="stop-color:rgb(16,93,162);stop-opacity:1"/><stop offset="1" style="stop-color:rgb(75,154,255);stop-opacity:1"/></linearGradient>
+    </defs>
+</svg>

@@ -34,6 +34,7 @@
 #include <imgui/backends/imgui_impl_sdlrenderer3.h>
 #include <imgui/imgui.h>
 
+#include "AboutLogo.inc"
 #include "CLI11.hpp"
 #include "benchmark.h"
 #include "xtce_blue.h"
@@ -135,6 +136,7 @@ struct AppContext
     uint8_t uploaded_cga_border{0};
 
     bool show_about{false};
+    SDL_Texture* about_logo{nullptr}; // Owned by the SDL renderer.
     bool show_demo{false};
     bool show_io_debug{false};
 
@@ -632,6 +634,15 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
         ctx->floppy0_filename.assign(filename.begin(), filename.end());
     }
 
+    auto* const logo = SDL_LoadPNG_IO(SDL_IOFromConstMem(xtce_logo_png, sizeof(xtce_logo_png)), true);
+    if (logo) {
+        ctx->about_logo = SDL_CreateTextureFromSurface(renderer, logo);
+        SDL_DestroySurface(logo);
+    }
+    if (!ctx->about_logo) {
+        SDL_Log("Cannot load the XTCE-Blue logo: %s", SDL_GetError());
+    }
+
     // Initialize Blip_Buffer
     ctx->blip_buf.sample_rate(AUDIO_SAMPLE_RATE);
     ctx->blip_buf.bass_freq(200); // 200Hz high-pass filter to reduce bass rumble
@@ -968,7 +979,18 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     if (app->show_about) {
         if (ImGui::Begin("About XTCE-Blue", &app->show_about,
                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-            ImGui::Text("XTCE-Blue");
+            auto* const logo = app->about_logo;
+            if (logo) {
+                const auto width = static_cast<float>(logo->w);
+                const float offset = std::max(0.0f, (ImGui::GetContentRegionAvail().x - width) * 0.5f);
+                ImGui::Spacing();
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::round(offset));
+                ImGui::Image(logo, {width, static_cast<float>(logo->h)});
+                ImGui::Spacing();
+            }
+            else {
+                ImGui::TextUnformatted("XTCE-Blue");
+            }
             ImGui::Separator();
             ImGui::Text("Version: %s", APP_VERSION);
             ImGui::Text("Authors:");
