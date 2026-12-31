@@ -1,4 +1,4 @@
-# XTCE-Blue
+![XTCE-Blue Logo](/images/XTCE-Blue_Logo_01.svg)
 
 XTCE-Blue is a cycle-accurate IBM PC emulator with microcode-based, cycle-exact emulation of the Intel 8088 and NEC V20 CPUs.
 
