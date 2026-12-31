@@ -40,7 +40,9 @@ public:
         std::string disassembly;
     };
 
-    explicit Cpu(Core::Model model = Core::Model::Intel8088) : core_(model) {}
+    template <typename... BusArgs>
+    explicit Cpu(Core::Model model = Core::Model::Intel8088, BusArgs&&... args)
+        : bus_(std::forward<BusArgs>(args)...), core_(model) {}
     Core::Model model() const { return core_.is8086() ? Core::Model::Intel8086 : Core::Model::Intel8088; }
 
     BusType* getBus() { return &bus_; }

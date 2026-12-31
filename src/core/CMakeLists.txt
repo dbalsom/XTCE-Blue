@@ -50,6 +50,7 @@ add_library(xtce_core STATIC
     AtaDevice.cpp
     XtIde.cpp
     bios.h
+    Bus.cpp
     Bus.h
     Cga.cpp
     Cga.h
@@ -61,15 +62,22 @@ add_library(xtce_core STATIC
     Dmac.h
     execution_control.h
     Fdc.h
+    FloppyConfig.h
     font.h
     Keyboard.h
     Log.h
     Machine.cpp
     Machine.h
+    MachineConfig.cpp
+    MachineConfig.h
     Pic.h
     Pit.h
     Ppi.h
     PrefetchQueue.h
+    Rtc.cpp
+    Rtc.h
+    TemporaryFilePath.cpp
+    TemporaryFilePath.h
     StubBus.h
     interpreted_808X/Cpu.h
     interpreted_808X/microcode.h

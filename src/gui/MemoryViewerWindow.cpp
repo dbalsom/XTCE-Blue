@@ -13,6 +13,7 @@ void MemoryViewerWindow::show(bool *open) {
 
     // ReSharper disable once CppDFAUnreachableCode
     if (_vramMode) {
+
         // Resolve CGA via machine->getBus()->cga() to avoid storing a direct CGA pointer
         auto* cga = _machine->getBus()->cga();
         if (!cga) {
@@ -21,8 +22,10 @@ void MemoryViewerWindow::show(bool *open) {
             ImGui::End();
             return;
         }
+
         // DrawWindow manages its own ImGui window and its own Open flag.
         _memEditor.DrawWindow("VRAM Viewer", cga->getMem(), cga->getMemSize());
+
         // If the memory editor's internal Open was closed via the window close button,
         // propagate that to the external visibility pointer so DebuggerManager hides this window.
         if (! _memEditor.Open) {
@@ -36,7 +39,15 @@ void MemoryViewerWindow::show(bool *open) {
     }
 
     // Conventional RAM
+    if (_machine->ramSize() == 0) {
+        ImGui::Begin("Memory Viewer", open);
+        ImGui::TextUnformatted("No conventional RAM installed!?");
+        ImGui::End();
+        return;
+    }
+
     _memEditor.DrawWindow("Memory Viewer", _machine->ram(), _machine->ramSize());
+
     if (! _memEditor.Open) {
         if (open) {
             *open = false;

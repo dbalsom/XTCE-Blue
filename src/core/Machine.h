@@ -4,6 +4,7 @@
 #include <type_traits>
 #include <utility>
 #include "CpuSelection.h"
+#include "MachineConfig.h"
 #include "generated_808X/Cpu.h"
 #include "generated_VX0/Cpu.h"
 #include "interpreted_808X/Cpu.h"
@@ -38,22 +39,24 @@ public:
         uint16_t cs, ip;
         std::string disassembly;
     };
-    explicit Machine(CpuSelection selection = {}) : selection_(selection) {
+    explicit Machine(CpuSelection selection = {}, MachineConfig config = {})
+        : selection_(selection), config_(std::move(config)) {
         validateMachineCpu(selection);
         if (cpuFamily(selection.model) == CpuFamily::Nec) {
             using Model = marty::nec::GeneratedCpu::Model;
-            nec_ = std::make_unique<xtce::nec::Cpu<Bus>>(selection.model == CpuModel::NecV30 ? Model::V30 : Model::V20);
+            nec_ = std::make_unique<xtce::nec::Cpu<Bus>>(
+                selection.model == CpuModel::NecV30 ? Model::V30 : Model::V20, false, config_);
         }
         else if (selection.execution == CpuExecution::Generated) {
             using Model = marty::intel::GeneratedCpu::Model;
             generated_ = std::make_unique<xtce::generated::Cpu<Bus>>(
-                selection.model == CpuModel::Intel8086 ? Model::Intel8086 : Model::Intel8088);
+                selection.model == CpuModel::Intel8086 ? Model::Intel8086 : Model::Intel8088, config_);
         }
         else if (selection.model == CpuModel::Intel8086) {
-            interpreted8086_ = std::make_unique<Cpu<Bus, uint16_t, 6>>();
+            interpreted8086_ = std::make_unique<Cpu<Bus, uint16_t, 6>>(config_);
         }
         else {
-            interpreted_ = std::make_unique<Cpu<Bus>>();
+            interpreted_ = std::make_unique<Cpu<Bus>>(config_);
         }
         resetMachine();
         visitCpu(
@@ -68,6 +71,16 @@ public:
     Machine& operator=(Machine&&) = delete;
 
     CpuSelection getCpuSelection() const { return selection_; }
+    const MachineConfig& configuration() const { return config_; }
+    void mountFloppy(uint8_t drive, const std::filesystem::path& path) {
+        getBus()->mountFloppy(drive, path);
+        config_.floppy.at(drive) = path;
+    }
+    void ejectFloppy(uint8_t drive) {
+        if (getBus()->fdc()->ejectDisk(drive)) {
+            config_.floppy.at(drive).clear();
+        }
+    }
     std::string getCpuName() const { return cpuSelectionName(selection_); }
 
     void run_for(uint64_t ticks) {
@@ -282,6 +295,7 @@ public:
 
 private:
     CpuSelection selection_;
+    MachineConfig config_;
     MachineState state_ = MachineState::Stopped;
     uint64_t last_pit_ticks_ = 0;
     std::unique_ptr<Cpu<Bus>> interpreted_;

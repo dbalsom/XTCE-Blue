@@ -1,0 +1,42 @@
+# Copy to xtce.toml or use --config xtce.example.toml.
+# Paths are relative to this file. Use single quotes for Windows paths.
+
+[memory]
+# Whole KiB from 0 to 736. Omit for 736 KiB.
+conventional_kib = 640
+
+[storage]
+# Choose '360k', '1.2m', '720k', '1.44m' or 'none' for each drive.
+# Omit the type to accept any supported raw image. Images start write-protected.
+floppy0_type = '360k'
+floppy1_type = '1.44m'
+# floppy0 = 'floppy/boot.img'
+# floppy1 = 'floppy/data.img'
+
+# Either fixed VHD can be used on its own.
+# VHD will be written to immediately!
+# device0_vhd = 'hdd/system.vhd'
+# device1_vhd = 'hdd/data.vhd'
+
+# Enable an Motorola MC146818 RTC and create or reuse a 64-byte CMOS image.
+# nvram = 'state/xt.nvram'
+
+[bios]
+# Leave empty for the built-in GLaBIOS. Choose a linear image or an even/odd pair.
+# path = 'roms/system.bin'
+# even = 'roms/bios-low.bin'
+# odd = 'roms/bios-high.bin'
+# The default address is 1 MiB minus the image size.
+# address = 0xFE000
+
+# Repeat [[rom]] for additional read-only ROMs. A ROM at C8000h replaces
+# the built-in XTIDE ROM that normally appears when a VHD is mounted.
+# [[rom]]
+# address = 0xC8000
+# path = 'roms/ide_xtl.bin'
+
+# For a split ROM, either or both chips can be present.
+# [[rom]]
+# address = 0xD0000
+# even = 'roms/option-low.bin'
+# odd = 'roms/option-high.bin'

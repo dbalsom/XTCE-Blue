@@ -1,0 +1,6 @@
+# Copy this file to xtce.toml for local changes. See xtce.example.toml for all settings.
+[memory]
+conventional_kib = 736  # XTCE's original RAM map ends immediately below CGA.
+
+# Both drives accept any supported raw image until a drive type is specified.
+# GLaBIOS is built in. Mounting a VHD also enables the built-in XTIDE BIOS.

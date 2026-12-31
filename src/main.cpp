@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Daniel Balsom
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string_view>
-#include <vector>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -53,7 +52,7 @@
 #include "gui/imgui_memory_editor.h"
 
 #include "core/Machine.h"
-#include "core/HardDiskMount.h"
+#include "core/MachineConfig.h"
 
 #include "frontend/DisplayRenderer.h"
 #include "frontend/EmulationClock.h"
@@ -76,7 +75,9 @@ struct Config
     bool off_rails{false};
     std::string cpu_core{cpuExecutionName(CpuSelection{}.execution)};
     std::string cpu_model{cpuModelName(CpuSelection{}.model)};
-    std::string floppy0{};
+    std::string config_file;
+    std::string bios;
+    std::array<std::string, 2> floppy{};
     std::array<std::string, 2> hard_disks{};
     std::string test_path{};
     size_t test_max{0};
@@ -90,15 +91,13 @@ struct Config
 // Main application context. Holds SDL objects, Machine instance, and UI state.
 struct AppContext
 {
-    Config config{};
-
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
     SDL_AudioDeviceID audio_device = 0;
     MIX_Mixer* mixer = nullptr;
     SDL_AudioStream* pc_speaker_stream = nullptr;
     SDL_AppResult app_quit = SDL_APP_CONTINUE;
-    Machine* machine = nullptr;
+    std::unique_ptr<Machine> machine;
     DebuggerManager dbg_manager;
     bool running{true};
 
@@ -167,12 +166,11 @@ struct AppContext
 
     // File dialog pending result handling
     std::mutex file_dialog_mutex;
-    SDL_DialogFileFilter* pending_filters{nullptr}; // owned until dialog callback
+    bool file_dialog_open{false};
+    uint8_t pending_drive{};
     std::string pending_disk_path;
-    bool pending_disk_load_flag{false};
     std::string pending_disk_error;
     std::string disk_load_error;
-    std::string floppy0_filename;
 
     void resetUtilization() {
         utilization_counter_ticks = 0;
@@ -342,41 +340,6 @@ struct AppContext
     }
 };
 
-// Return an error description, leaving the mounted disk alone if reading fails.
-static std::string loadFloppyImage(AppContext& app, const std::string& path) {
-    try {
-        const std::filesystem::path image_path(std::u8string(path.begin(), path.end()));
-        const auto filename_utf8 = image_path.filename().u8string();
-        std::string filename(filename_utf8.begin(), filename_utf8.end());
-        std::ifstream in(image_path, std::ios::binary | std::ios::ate);
-        if (!in) {
-            return "The file could not be opened.";
-        }
-        const auto size = in.tellg();
-        if (size < 0) {
-            return "The file size could not be read.";
-        }
-        if (size == 0) {
-            return "The image is empty.";
-        }
-        std::vector<uint8_t> data(static_cast<size_t>(size));
-        in.seekg(0);
-        if (!in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
-            return "The image could not be read completely.";
-        }
-        auto* bus = app.machine->getBus();
-        if (!bus || !bus->fdc() || !bus->fdc()->loadDisk(0, data, true)) {
-            return "The image could not be mounted in drive A:.";
-        }
-        app.floppy0_filename.swap(filename);
-        SDL_Log("Loaded floppy image '%s' into FDC drive 0 (%zu bytes)", path.c_str(), data.size());
-        return {};
-    }
-    catch (const std::exception& e) {
-        return std::string("Unable to load the image: ") + e.what();
-    }
-}
-
 // SDL failure callback - logs the error and returns failure code.
 SDL_AppResult SDL_Fail() {
     SDL_LogError(SDL_LOG_CATEGORY_CUSTOM, "Error %s", SDL_GetError());
@@ -425,22 +388,26 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     auto* off_rails_option = cli_app.add_flag(
         "--off-rails", cfg.off_rails,
         "Enable the off-rails heuristic: stop after 20 consecutive 00 or FF opcodes (disabled by default)");
+    auto* config_option = cli_app.add_option("--config", cfg.config_file, "Read machine settings from a TOML file");
+    auto* bios_option = cli_app.add_option("--bios", cfg.bios, "Override the system BIOS with a linear image");
     auto* floppy0_option =
-        cli_app.add_option("--floppy0", cfg.floppy0, "Mount a raw floppy image in drive A: (write-protected)")
-            ->check(CLI::ExistingFile);
+        cli_app.add_option("--floppy0", cfg.floppy[0], "Mount a raw floppy image in A: (write-protected)");
+    auto* floppy1_option =
+        cli_app.add_option("--floppy1", cfg.floppy[1], "Mount a raw floppy image in B: (write-protected)");
     auto* benchmark_option =
         cli_app.add_flag("--benchmark", cfg.benchmark,
                          "Run headless and unthrottled until BIOS bootstrap (INT 19h), then print performance stats");
 
-    auto* hdd0_option = cli_app.add_option("--hdd0", cfg.hard_disks[0], "Mount a fixed VHD as XTIDE master")
-        ->check(CLI::ExistingFile);
-    auto* hdd1_option = cli_app.add_option("--hdd1", cfg.hard_disks[1], "Mount a fixed VHD as XTIDE slave")
-        ->check(CLI::ExistingFile);
+    auto* hdd0_option = cli_app.add_option("--hdd0", cfg.hard_disks[0], "Mount a fixed VHD as XTIDE master");
+    auto* hdd1_option = cli_app.add_option("--hdd1", cfg.hard_disks[1], "Mount a fixed VHD as XTIDE slave");
 
     // Create a subcommand 'run-tests' with options for test path and an optional max
     auto* run_test = cli_app.add_subcommand("run-tests", "Run SingleStepTests");
     run_test->excludes(benchmark_option);
+    run_test->excludes(config_option);
+    run_test->excludes(bios_option);
     run_test->excludes(floppy0_option);
+    run_test->excludes(floppy1_option);
     run_test->excludes(hdd0_option);
     run_test->excludes(hdd1_option);
     run_test->excludes(off_rails_option);
@@ -477,25 +444,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     catch (const std::exception& error) {
         std::cerr << "CPU selection: " << error.what() << '\n';
         return SDL_APP_FAILURE;
-    }
-
-    std::vector<uint8_t> floppy0_data;
-    if (!cfg.floppy0.empty()) {
-        const std::filesystem::path image_path(std::u8string(cfg.floppy0.begin(), cfg.floppy0.end()));
-        std::ifstream image(image_path, std::ios::binary);
-        if (!image) {
-            std::cerr << "Cannot open floppy image: " << cfg.floppy0 << '\n';
-            return SDL_APP_FAILURE;
-        }
-        floppy0_data.assign(std::istreambuf_iterator<char>(image), std::istreambuf_iterator<char>());
-        if (image.bad() || floppy0_data.empty()) {
-            std::cerr << "Cannot read floppy image or image is empty: " << cfg.floppy0 << '\n';
-            return SDL_APP_FAILURE;
-        }
-    }
-
-    if (cfg.benchmark) {
-        return runBenchmark(cpu_selection, floppy0_data, cfg.off_rails, cfg.hard_disks);
     }
 
     // If subcommand was invoked, run tests and exit
@@ -544,6 +492,33 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
         return passed ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
     }
 
+    std::unique_ptr<Machine> startup_machine;
+    try {
+        const auto* base_path = SDL_GetBasePath();
+        auto settings = loadMachineConfig(pathFromUtf8(cfg.config_file), pathFromUtf8(base_path ? base_path : ""));
+        if (!cfg.bios.empty()) {
+            settings.bios = std::filesystem::absolute(pathFromUtf8(cfg.bios));
+            settings.bios_even.clear();
+            settings.bios_odd.clear();
+        }
+        for (size_t i = 0; i < cfg.floppy.size(); ++i) {
+            if (!cfg.floppy[i].empty()) {
+                settings.floppy[i] = std::filesystem::absolute(pathFromUtf8(cfg.floppy[i]));
+            }
+            if (!cfg.hard_disks[i].empty()) {
+                settings.device_vhd[i] = std::filesystem::absolute(pathFromUtf8(cfg.hard_disks[i]));
+            }
+        }
+        startup_machine = std::make_unique<Machine>(cpu_selection, std::move(settings));
+        startup_machine->setOffRailsDetection(cfg.off_rails);
+    }
+    catch (const std::exception& error) {
+        std::cerr << "Machine configuration: " << error.what() << '\n';
+        return SDL_APP_FAILURE;
+    }
+    if (cfg.benchmark) {
+        return runBenchmark(*startup_machine);
+    }
 
     // Initialize SDL with the services we need specified in flags. We want to use Video and Audio.
     if (not SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
@@ -582,13 +557,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
     ImGui_ImplSDLRenderer3_Init(renderer);
 
-    // Get the directory our executable ran from - we can use this base path for loading resources, etc.
-    const auto basePathPtr = SDL_GetBasePath();
-    if (not basePathPtr) {
-        return SDL_Fail();
-    }
-    const std::filesystem::path basePath = basePathPtr;
-
     // Initialize audio
     SDL_AudioDeviceID audio_device = 0;
     MIX_Mixer* mixer = nullptr;
@@ -599,26 +567,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
         return SDL_Fail();
     }
 
-    // Create a Machine - this represents our emulator core.
-    auto machine = new Machine(cpu_selection);
-
-    std::string hdd_error;
-    if (!mountHardDisks(*machine->getBus(), cfg.hard_disks, hdd_error)) {
-        std::fprintf(stderr, "%s\n", hdd_error.c_str());
-        delete machine;
-        SDL_DestroyAudioStream(stream);
-        MIX_DestroyMixer(mixer);
-        SDL_DestroyRenderer(renderer);
-        SDL_DestroyWindow(window);
-        return SDL_APP_FAILURE;
-    }
-
-    machine->setOffRailsDetection(cfg.off_rails);
-
-    if (!floppy0_data.empty()) {
-        machine->getBus()->fdc()->loadDisk(0, floppy0_data, true);
-    }
-
     // Set up our emulator application context.
     auto* ctx = new AppContext();
     ctx->window = window;
@@ -626,13 +574,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     ctx->audio_device = audio_device;
     ctx->mixer = mixer;
     ctx->pc_speaker_stream = stream;
-    ctx->machine = machine;
-
-    if (!floppy0_data.empty()) {
-        const auto filename =
-            std::filesystem::path(std::u8string(cfg.floppy0.begin(), cfg.floppy0.end())).filename().u8string();
-        ctx->floppy0_filename.assign(filename.begin(), filename.end());
-    }
+    ctx->machine = std::move(startup_machine);
+    auto* machine = ctx->machine.get();
 
     auto* const logo = SDL_LoadPNG_IO(SDL_IOFromConstMem(xtce_logo_png, sizeof(xtce_logo_png)), true);
     if (logo) {
@@ -846,20 +789,21 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     std::string disk_path;
     std::string disk_error;
     bool file_dialog_open;
-
+    uint8_t drive;
     {
         std::lock_guard<std::mutex> lk(app->file_dialog_mutex);
-        if (app->pending_disk_load_flag) {
-            disk_path.swap(app->pending_disk_path);
-            app->pending_disk_load_flag = false;
-        }
+        drive = app->pending_drive;
+        disk_path.swap(app->pending_disk_path);
         disk_error.swap(app->pending_disk_error);
-        file_dialog_open = app->pending_filters != nullptr;
+        file_dialog_open = app->file_dialog_open;
     }
 
     if (!disk_path.empty()) {
-        if (const auto error = loadFloppyImage(*app, disk_path); !error.empty()) {
-            disk_error = disk_path + "\n\n" + error;
+        try {
+            app->machine->mountFloppy(drive, pathFromUtf8(disk_path));
+        }
+        catch (const std::exception& error) {
+            disk_error = error.what();
         }
     }
 
@@ -902,35 +846,35 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         }
 
         // Media menu for loading disk images
-        if (ImGui::BeginMenu("Media")) {
-            if (ImGui::MenuItem("Load floppy image...", nullptr, false, !file_dialog_open)) {
-                // Allocate filters on the heap; they must remain valid until the callback runs.
-                auto filters = new SDL_DialogFileFilter[1];
-                filters[0].name = "IMG files";
-                filters[0].pattern = "img;ima;dsk;bin";
-
-                // Store pointer so callback can free it
-                {
-                    std::lock_guard<std::mutex> lk(app->file_dialog_mutex);
-                    app->pending_filters = filters;
+        auto* fdc = app->machine->getBus()->fdc();
+        const bool has_floppy = fdc->driveType(0) != FloppyDriveType::None || fdc->driveType(1) != FloppyDriveType::None;
+        if (ImGui::BeginMenu("Media", has_floppy)) {
+            const auto& paths = app->machine->configuration().floppy;
+            for (uint8_t i = 0; i < paths.size(); ++i) {
+                const auto type = fdc->driveType(i);
+                if (type == FloppyDriveType::None) {
+                    continue;
                 }
-
-                // Launch asynchronous native open-file dialog. allow_many=false
-                SDL_ShowOpenFileDialog(FileDialogCallback, app, app->window, filters, 1, nullptr, false);
-            }
-            auto* fdc = app->machine->getBus()->fdc();
-            if (fdc->hasDisk(0) && !app->floppy0_filename.empty()) {
-                ImGui::Separator();
-                const auto label = app->floppy0_filename + "###floppy0";
+                const auto name = paths[i].filename().u8string();
+                const auto label = std::format("{}: {}###floppy{}", char('A' + i),
+                    name.empty() ? "Empty" : std::string(name.begin(), name.end()), i);
                 if (ImGui::BeginMenu(label.c_str())) {
-                    if (ImGui::MenuItem("Eject")) {
-                        if (fdc->ejectDisk(0)) {
-                            app->floppy0_filename.clear();
+                    ImGui::TextDisabled("%s", floppyDriveLabel(type).data());
+                    if (ImGui::MenuItem("Load floppy image...", nullptr, false, !file_dialog_open)) {
+                        static constexpr SDL_DialogFileFilter filters[] = {{"IMG files", "img;ima;dsk;bin"}};
+                        {
+                            std::lock_guard<std::mutex> lk(app->file_dialog_mutex);
+                            app->pending_drive = i;
+                            app->file_dialog_open = true;
                         }
+                        SDL_ShowOpenFileDialog(FileDialogCallback, app, app->window, filters, 1, nullptr, false);
                     }
-                    bool write_protected = fdc->isWriteProtected(0);
-                    if (ImGui::MenuItem("Write protected", nullptr, &write_protected, fdc->hasDisk(0))) {
-                        fdc->setWriteProtected(0, write_protected);
+                    if (ImGui::MenuItem("Eject", nullptr, false, fdc->hasDisk(i))) {
+                        app->machine->ejectFloppy(i);
+                    }
+                    bool write_protected = fdc->isWriteProtected(i);
+                    if (ImGui::MenuItem("Write protected", nullptr, &write_protected, fdc->hasDisk(i))) {
+                        fdc->setWriteProtected(i, write_protected);
                     }
                     ImGui::EndMenu();
                 }
@@ -1204,12 +1148,6 @@ static void FileDialogCallback(void* userdata, const char* const* filelist, int 
     else if (filelist[0]) {
         // Store the first selected path for processing on the main thread
         app->pending_disk_path = filelist[0];
-        app->pending_disk_load_flag = true;
     }
-
-    // Free any filters array we allocated earlier and stored in the context
-    if (app->pending_filters) {
-        delete[] app->pending_filters;
-        app->pending_filters = nullptr;
-    }
+    app->file_dialog_open = false;
 }

@@ -27,6 +27,15 @@ set(EXECUTABLE_NAME ${PROJECT_NAME})
 
 add_executable(${EXECUTABLE_NAME})
 
+if(WIN32)
+    # Explorer and SDL both use the executable's first icon group.
+    enable_language(RC)
+    target_sources(${EXECUTABLE_NAME} PRIVATE resources/XTCE-Blue.rc)
+    set_source_files_properties(resources/XTCE-Blue.rc PROPERTIES
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/resources"
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/XTCE-Blue.ico")
+endif()
+
 target_include_directories(${EXECUTABLE_NAME}
     PRIVATE
         ${CMAKE_SOURCE_DIR}/src/moo
@@ -172,19 +181,25 @@ set_target_properties(${EXECUTABLE_NAME} PROPERTIES
 # on Visual Studio, set our app as the default project
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT "${EXECUTABLE_NAME}")
 
-# Distribute the embedded GPL firmware's corresponding source and rebuild recipe
-# alongside release binaries (inside Resources for an Apple app bundle).
+# Ship machine configuration, third-party notices and the embedded GPL firmware's
+# corresponding source and rebuild recipe (inside Resources for an Apple app).
 if(APPLE)
-    set(xub_distribution_root "$<TARGET_BUNDLE_CONTENT_DIR:${EXECUTABLE_NAME}>/Resources")
+    set(distribution_root "$<TARGET_BUNDLE_CONTENT_DIR:${EXECUTABLE_NAME}>/Resources")
 else()
-    set(xub_distribution_root "$<TARGET_FILE_DIR:${EXECUTABLE_NAME}>")
+    set(distribution_root "$<TARGET_FILE_DIR:${EXECUTABLE_NAME}>")
 endif()
 add_custom_command(TARGET ${EXECUTABLE_NAME} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${xub_distribution_root}/roms"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${distribution_root}/roms"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${xub_binary}" "${xub_distribution_root}/roms/ide_xtl.bin"
+        "${CMAKE_CURRENT_SOURCE_DIR}/xtce.default.toml"
+        "${CMAKE_CURRENT_SOURCE_DIR}/xtce.example.toml"
+        "${distribution_root}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/third_party/tomlplusplus/LICENSE" "${distribution_root}/tomlplusplus-LICENSE.txt"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${xub_binary}" "${distribution_root}/roms/ide_xtl.bin"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/firmware/xub" "${xub_distribution_root}/firmware/xub"
+        "${CMAKE_CURRENT_SOURCE_DIR}/firmware/xub" "${distribution_root}/firmware/xub"
     VERBATIM
 )
 

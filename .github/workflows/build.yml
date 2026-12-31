@@ -31,6 +31,8 @@ jobs:
                 path: |
                     build/Release/*.exe
                     build/Release/*.dll
+                    build/Release/xtce.*.toml
+                    build/Release/tomlplusplus-LICENSE.txt
                     build/Release/firmware/xub/
                     build/Release/roms/ide_xtl.bin
                     build/Release/*.ttf
@@ -59,6 +61,8 @@ jobs:
                 path: |
                     build/Release/xtce-blue
                     build/Release/*.so
+                    build/Release/xtce.*.toml
+                    build/Release/tomlplusplus-LICENSE.txt
                     build/Release/firmware/xub/
                     build/Release/roms/ide_xtl.bin
                     build/Release/*.ttf
