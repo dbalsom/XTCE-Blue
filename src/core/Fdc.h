@@ -8,9 +8,11 @@
 #include <format>
 #include "Log.h"
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "Dmac.h"
+#include "FloppyConfig.h"
 #include "Pic.h"
 
 // -------------------------------- I/O ports ---------------------------------
@@ -136,29 +138,52 @@ class FDC
 
 public:
     // ------------------------------- Lifecycle ------------------------------
-    FDC() { resetPowerOn(); }
+    explicit FDC(FloppyDriveTypes types = kDefaultFloppyDrives) : types_(types) { resetPowerOn(); }
+
+    [[nodiscard]] FloppyDriveType driveType(DriveIndex drv) const {
+        return drv < types_.size() ? types_[drv] : FloppyDriveType::None;
+    }
+
+    [[nodiscard]] FloppyDriveType installedType(DriveIndex drv) const {
+        const auto type = driveType(drv);
+        if (type != FloppyDriveType::Auto) {
+            return type;
+        }
+        const auto& drive = drives_[drv];
+        if (!drive.have_disk || drive.max_cylinders == 40) {
+            return FloppyDriveType::K360;
+        }
+        if (drive.max_sectors == 9) {
+            return FloppyDriveType::K720;
+        }
+        return drive.max_sectors == 15 ? FloppyDriveType::M1200 : FloppyDriveType::M1440;
+    }
 
     void attachDMAC(DMAC* d) { dmac_ = d; }
 
     void attachPIC(PIC* p) { pic_ = p; }
 
     // Insert a disk image (raw CHS-linear).
-    bool loadDisk(DriveIndex drv, const std::vector<uint8_t>& bytes, bool writeProtected = false) {
-        if (drv >= 4) {
+    bool loadDisk(DriveIndex drv, std::vector<uint8_t> bytes, bool writeProtected = false) {
+        const auto format = kFormatTable().find(bytes.size());
+        if (format == kFormatTable().end() || !acceptsMedia(driveType(drv), format->second)) {
             return false;
         }
         auto& d = drives_[drv];
-        d.image = bytes;
         if (drv == sel_) {
             abortDataOp();
         }
-        d.have_disk = !bytes.empty();
+        d.image = std::move(bytes);
+        d.have_disk = true;
         d.write_protected = writeProtected;
-        inferGeometry(d);
-        d.ready = d.have_disk;
+        d.max_cylinders = format->second.cylinders;
+        d.max_heads = format->second.heads;
+        d.max_sectors = format->second.sectors;
+        d.sector = 1;
+        d.ready = true;
 
         xtce::log::info() << std::format("FDC: Loaded disk into drive {} ({} bytes, {}C/{}H/{}S, {}-protected)\n", drv,
-                                 bytes.size(), d.max_cylinders, d.max_heads, d.max_sectors,
+                                 d.image.size(), d.max_cylinders, d.max_heads, d.max_sectors,
                                  writeProtected ? "write" : "read-write");
         return true;
     }
@@ -336,6 +361,7 @@ private:
         uint8_t C = 0, H = 0, S = 1, N = 2, EOT = 0;
     };
 
+    FloppyDriveTypes types_;
     std::array<Drive, 4> drives_{};
     DMAC* dmac_{};
     PIC* pic_{};
@@ -403,36 +429,14 @@ private:
         setSenseResult(InterruptCode::Polling, sel_, 0);
     }
 
-    static void inferGeometry(Drive& d) {
-        if (const auto it = kFormatTable().find(d.image.size()); it != kFormatTable().end()) {
-            d.max_cylinders = it->second.cylinders;
-            d.max_heads = it->second.heads;
-            d.max_sectors = it->second.sectors;
-        }
-        else if (!d.image.empty() && (d.image.size() % 512 == 0)) {
-            if (const size_t sectors = d.image.size() / 512; sectors == 2880) {
-                d.max_cylinders = 80;
-                d.max_heads = 2;
-                d.max_sectors = 18;
-            }
-            else if (sectors == 2400) {
-                d.max_cylinders = 80;
-                d.max_heads = 2;
-                d.max_sectors = 15;
-            }
-            else if (sectors == 1440) {
-                d.max_cylinders = 80;
-                d.max_heads = 2;
-                d.max_sectors = 9;
-            }
-            else if (sectors == 720) {
-                d.max_cylinders = 40;
-                d.max_heads = 2;
-                d.max_sectors = 9;
-            }
-        }
-        if (d.sector == 0) {
-            d.sector = 1;
+    static bool acceptsMedia(FloppyDriveType type, DiskFormat media) {
+        switch (type) {
+            case FloppyDriveType::Auto: return true;
+            case FloppyDriveType::K360: return media.cylinders == 40;
+            case FloppyDriveType::M1200: return media.cylinders == 40 || media.sectors == 15;
+            case FloppyDriveType::K720: return media.cylinders == 80 && media.sectors == 9;
+            case FloppyDriveType::M1440: return media.cylinders == 80 && (media.sectors == 9 || media.sectors == 18);
+            default: return false;
         }
     }
 
@@ -659,7 +663,7 @@ private:
         const uint8_t drv = (dh & 3);
         sel_ = drv;
         uint8_t st3 = (drv & 3) | ((dh & 4) ? ST3_HEAD : 0);
-        if (drives_[drv].cylinder == 0) {
+        if (driveType(drv) != FloppyDriveType::None && drives_[drv].cylinder == 0) {
             st3 |= ST3_TRACK0;
         }
         if (drives_[drv].ready) {
@@ -803,18 +807,31 @@ private:
         startDma(OpKind::FormatDMA, d.cylinder, H, 1, N, d.max_sectors, bps);
     }
 
+    bool doubleStep(const Drive& drive) const {
+        return driveType(sel_) == FloppyDriveType::M1200 && drive.max_cylinders == 40;
+    }
+
+    uint8_t mediaCylinder(const Drive& drive) const {
+        return doubleStep(drive) ? drive.cylinder / 2 : drive.cylinder;
+    }
+
+    bool canReadAddressMark(const Drive& drive, uint8_t head) const {
+        return head < drive.max_heads && mediaCylinder(drive) < drive.max_cylinders &&
+            (!doubleStep(drive) || drive.cylinder % 2 == 0);
+    }
+
     void handleReadId() {
         const uint8_t DH = cmd_in_[1];
         const uint8_t drv = (DH & 3);
         uint8_t H = (DH >> 2) & 1;
         sel_ = drv;
         const auto& d = drives_[drv];
-        if (!d.have_disk || !d.ready || !d.motor_on) {
+        if (!d.have_disk || !d.ready || !d.motor_on || !canReadAddressMark(d, H)) {
             st0_ = (static_cast<uint8_t>(InterruptCode::Abnormal) << ST0_IC_SHIFT) | (drv & 3);
             pushResult({st0_, 0, 0, 0, 0, 0, 2});
             return;
         }
-        uint8_t C = d.cylinder;
+        uint8_t C = mediaCylinder(d);
         uint8_t S = d.sector;
         uint8_t N = 2;
         st0_ = (static_cast<uint8_t>(InterruptCode::Normal) << ST0_IC_SHIFT) | (drv & 3) |

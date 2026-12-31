@@ -2,6 +2,8 @@
 
 #include <cassert>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <vector>
 #include "Log.h"
 #include "cpu_types.h"
@@ -10,14 +12,13 @@
 #include "Dmac.h"
 #include "Fdc.h"
 #include "Keyboard.h"
+#include "MachineConfig.h"
 #include "Pic.h"
 #include "Pit.h"
 #include "Ppi.h"
+#include "Rtc.h"
 #include "XtIde.h"
-#include "bios.h"
 
-#define ROM_BASE_ADDRESS 0xFE000
-#define CONVENTIONAL_RAM_SIZE 0xB8000
 #define CGA_ADDRESS 0xB8000
 // The 32 KiB CPU aperture mirrors CGA's 16 KiB VRAM (address bit 14 is ignored).
 #define CGA_APERTURE_SIZE 0x8000
@@ -25,17 +26,10 @@
 class Bus
 {
 public:
-    Bus() : ram_(CONVENTIONAL_RAM_SIZE), rom_(0x2000) {
-        rom_.assign(U18, U18 + sizeof(U18));
-        pit_.setGate(0, true);
-        pit_.setGate(1, true);
-        pit_.setGate(2, true);
-        // Wire DMAC & PIC to the FDC so it can perform DMA and execute interrupts.
-        fdc_.attachDMAC(&dmac_);
-        fdc_.attachPIC(&pic_);
-    }
+    explicit Bus(const MachineConfig& config = {});
+    void mountFloppy(uint8_t drive, const std::filesystem::path& path);
 
-    uint8_t* ram() { return &ram_[0]; }
+    uint8_t* ram() { return ram_.data(); }
     [[nodiscard]] size_t ramSize() const { return ram_.size(); }
 
     // Device accessors
@@ -44,6 +38,7 @@ public:
     PIT* pit() { return &pit_; }
     PPI* ppi() { return &ppi_; }
     FDC* fdc() { return &fdc_; }
+    RTC* rtc() { return rtc_.get(); }
     xtce::XtIdeController* xtide() { return &xtide_; }
     DMAC* dmac() { return &dmac_; }
 
@@ -52,31 +47,26 @@ public:
     // Read a byte from a physical address without changing bus state.
     // This allows tools (disassembler/UI) to inspect memory (RAM or ROM) directly.
     [[nodiscard]] uint8_t peek(const uint32_t address) const {
-        if (xtide_.enabled() && address >= xtce::XtIdeController::RomBase &&
-            address < xtce::XtIdeController::RomBase + xtce::XtIdeController::RomSize) {
-            return xtce::XtIdeController::romByte(address - xtce::XtIdeController::RomBase);
+        if (address < ram_.size()) {
+            return ram_[address];
         }
-        // Real-mode uses 20-bit physical addressing; mask to 20 bits in callers if needed.
-        if (address >= ROM_BASE_ADDRESS) {
-            uint32_t rom_index = address - ROM_BASE_ADDRESS;
-            if (rom_index < rom_.size()) {
-                return rom_[rom_index];
+        if (address >= rom_base_ && address < kAddressSpace) {
+            const auto& byte = rom_[address - rom_base_];
+            if (byte.kind != RomKind::Empty) {
+                return byte.data;
             }
-            return 0xff;
+        }
+        if (embedded_xub_ && address - xtce::XtIdeController::RomBase < xtce::XtIdeController::RomSize &&
+            xtide_.enabled()) {
+            return xtce::XtIdeController::romByte(address - xtce::XtIdeController::RomBase);
         }
         if (address >= CGA_ADDRESS && address < CGA_ADDRESS + CGA_APERTURE_SIZE) {
             return cga_.readMem(address - CGA_ADDRESS);
         }
-        if (address >= CONVENTIONAL_RAM_SIZE) {
-            return 0xff; // open bus / video area not resident here
-        }
-        if (address < ram_.size()) {
-            return ram_[address];
-        }
         return 0xff;
     }
 
-    [[nodiscard]] size_t romSize() const { return rom_.size(); }
+    [[nodiscard]] size_t romSize() const { return bios_size_; }
 
     void reset() {
         std::ranges::fill(ram_, 0);
@@ -87,6 +77,9 @@ public:
         ppi_.reset();
         fdc_.reset();
         xtide_.reset();
+        if (rtc_) {
+            rtc_->reset();
+        }
         kb_.reset();
         cga_.reset();
         pit_phase_ = 2;
@@ -151,6 +144,14 @@ public:
     void tick() {
         _ticks++;
         if (xtide_.enabled()) { xtide_.tick(); }
+        if (rtc_) {
+            // Each XT bus clock spans three ticks of the 14.31818 MHz crystal.
+            rtc_phase_ += 3 * 32768;
+            if (rtc_phase_ >= 14318180) {
+                rtc_phase_ -= 14318180;
+                rtc_->tick();
+            }
+        }
         cga_.tick3();
         pit_phase_++;
 
@@ -387,6 +388,14 @@ public:
 
     void write(uint8_t data) {
         if (bus_status_ == BusStatus::IoWrite) {
+            if (rtc_ && address_ == 0x70) {
+                rtc_->select(data);
+                return;
+            }
+            if (rtc_ && address_ == 0x71) {
+                rtc_->write(data);
+                return;
+            }
             if (xtide_.handlesPort(uint16_t(address_))) {
                 xtide_.writeIO(uint16_t(address_), data);
                 return;
@@ -461,6 +470,9 @@ public:
             return i;
         }
         if (bus_status_ == BusStatus::IoRead) {
+            if (rtc_ && (address_ == 0x70 || address_ == 0x71)) {
+                return address_ == 0x71 ? rtc_->read() : 0xff;
+            }
             // IO read
 
             // noisy trace debug
@@ -511,22 +523,7 @@ public:
             }
         }
 
-        if (xtide_.enabled() && address_ >= xtce::XtIdeController::RomBase &&
-            address_ < xtce::XtIdeController::RomBase + xtce::XtIdeController::RomSize) {
-            return xtce::XtIdeController::romByte(address_ - xtce::XtIdeController::RomBase);
-        }
-        if (address_ < CONVENTIONAL_RAM_SIZE) {
-            return ram_[address_];
-        }
-        if (address_ >= ROM_BASE_ADDRESS) {
-            // Read from ROM.
-            return rom_[address_ - ROM_BASE_ADDRESS];
-        }
-        if (address_ >= CGA_ADDRESS && address_ < CGA_ADDRESS + CGA_APERTURE_SIZE) {
-            return cga_.readMem(address_ - CGA_ADDRESS);
-        }
-        // No match? Return open bus.
-        return 0xFF;
+        return peek(address_);
     }
 
     bool interruptPending() { return pic_.interruptPending(); }
@@ -592,13 +589,17 @@ private:
         return operation == BusStatus::IoRead || operation == BusStatus::IoWrite ? 0xffff : 0xfffff;
     }
 
-    static bool isIsaMemory(uint32_t address) {
-        // The current map places CGA and expansion memory between system RAM
-        // and the motherboard BIOS. Unpopulated ISA addresses remain byte-wide.
-        return address >= CONVENTIONAL_RAM_SIZE && address < ROM_BASE_ADDRESS;
+    bool isIsaMemory(uint32_t address) const {
+        if (address < ram_.size()) {
+            return false;
+        }
+        // Split chips occupy native sockets. A lone chip still selects the
+        // word, with the other lane returning open bus. Linear options use ISA.
+        const auto kind = romKind(address);
+        return kind == RomKind::Option || (kind == RomKind::Empty && romKind(address ^ 1) != RomKind::Chip);
     }
 
-    static bool needsDataConversion(uint32_t address, BusStatus operation) {
+    bool needsDataConversion(uint32_t address, BusStatus operation) const {
         if (operation == BusStatus::IoRead || operation == BusStatus::IoWrite) {
             return true;
         }
@@ -657,7 +658,7 @@ private:
     }
 
     void writeMemoryByte(uint32_t address, uint8_t data) {
-        if (address < CONVENTIONAL_RAM_SIZE) {
+        if (address < ram_.size()) {
             ram_[address] = data;
         }
         else if (address >= CGA_ADDRESS && address < CGA_ADDRESS + CGA_APERTURE_SIZE) {
@@ -770,8 +771,22 @@ private:
         sDelayedT3,
     };
 
+    static constexpr uint32_t kAddressSpace = 1u << 20;
+    enum class RomKind : uint8_t { Empty, Bios, Option, Chip };
+    struct RomByte {
+        uint8_t data{};
+        RomKind kind = RomKind::Empty;
+    };
+    RomKind romKind(uint32_t address) const {
+        return address >= rom_base_ && address < kAddressSpace ? rom_[address - rom_base_].kind : RomKind::Empty;
+    }
+    void configureMemory(const MachineConfig& config);
+    void mapRom(uint32_t base, std::span<const uint8_t> image, RomKind kind, unsigned stride = 1);
     std::vector<uint8_t> ram_;
-    std::vector<uint8_t> rom_;
+    std::vector<RomByte> rom_;
+    uint32_t rom_base_{};
+    uint32_t bios_size_{};
+    bool embedded_xub_ = true;
     uint32_t address_;
     BusStatus bus_status_;
     int cycle_;
@@ -789,9 +804,11 @@ private:
     PPI ppi_;
     CGA cga_;
     FDC fdc_;
+    std::unique_ptr<RTC> rtc_;
+    uint32_t rtc_phase_ = 0;
     xtce::XtIdeController xtide_;
     Keyboard kb_;
-    uint8_t dip_switch1_{0b0110'1101};
+    uint8_t dip_switch1_{};
     int pit_phase_;
     bool last_counter0_output_;
     bool last_irq6_{false};

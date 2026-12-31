@@ -8,6 +8,7 @@
 #include <format>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 #include "../CycleLogMicrocode.h"
 #include "../Disassembler.h"
@@ -32,8 +33,9 @@ public:
         std::string disassembly;
     };
 
-    explicit Cpu(Core::Model model = Core::defaultModel, bool single_instruction = false) :
-        core_(model, single_instruction) {
+    template <typename... BusArgs>
+    explicit Cpu(Core::Model model = Core::defaultModel, bool single_instruction = false, BusArgs&&... args)
+        : bus_(std::forward<BusArgs>(args)...), core_(model, single_instruction) {
         logger_.reset();
     }
     BusType* getBus() { return &bus_; }

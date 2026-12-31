@@ -58,6 +58,7 @@ Currently, XTCE-Blue has emulation of the following devices:
  - IBM Color Graphics Adapter
  - IBM Floppy Disk Controller (NEC u765) 
  - XT-IDE revision 2 controller with two ATA PIO drives
+ - Motorola MC146818 RTC with battery-backed CMOS RAM
  - IBM Model F Keyboard
 
 What it is currently lacking:
@@ -133,35 +134,123 @@ ctest --test-dir build -C Release -L sst --output-on-failure
 `--include-tin-instruction` to include the instruction-timed interrupt captures
 that `run-tests` skips by default. Each test fails if the runner reports any mismatch.
 
-## Floppy Image mounting
+## Machine configuration
 
-Use `--floppy0` to mount a raw floppy image in drive A: before booting:
+Copy [xtce.example.toml](xtce.example.toml) to `xtce.toml` or select a file for one run.
+
+```sh
+xtce-blue --config machines/dos/xtce.toml
+xtce-blue --config machines/dos/xtce.toml --floppy0 install.img --benchmark
+```
+
+Without `--config`, XTCE checks the working directory and then the application
+directory for `xtce.toml`. If neither exists, it checks the same directories
+for `xtce.default.toml`. The first match supplies all settings. Omitted settings
+use the built-in defaults. XTCE can start without any configuration file.
+
+Paths in TOML are relative to the file containing them. The options `--bios`,
+`--floppy0`, `--floppy1`, `--hdd0` and `--hdd1` override individual image paths
+for one run and use the working directory. The GUI and `--benchmark` use the
+same settings. The `run-tests` subcommand skips machine configuration.
+
+```toml
+[memory]
+conventional_kib = 640
+
+[storage]
+floppy0_type = '360k'
+floppy1_type = 'none'
+# floppy0 = 'floppy/boot.img'
+# device0_vhd = 'hdd/system.vhd'
+# device1_vhd = 'hdd/data.vhd'
+# nvram = 'state/xt.nvram'
+```
+
+### RAM and ROMs
+
+`memory.conventional_kib` sets the amount of RAM starting at address zero, in
+whole KiB from 0 to 736. The default of 736 provides memory all the way up to
+the start of CGA memory at `0xB8000`. This is incompatible with an MDA card.
+
+The default system BIOS is GLaBIOS, which is embedded. 
+
+Use `[bios]` with `path` for a linear image (16 bytes to 64 KiB), or `even` and
+`odd` for equal-sized chip dumps for 16-bit systems.
+
+The image ends at `0xFFFFF`. An optional `address` maps it at another
+base as well, keeping the reset vector available. Split BIOS images require
+an even base.
+
+Add a `[[rom]]` table for each read-only option ROM. Give a 20-bit `address`
+and either a linear `path` or one or both of `even` and `odd`. Each chip starts
+at the first address of its parity at or above the base and supplies every
+other byte. Split chips use native word transfers on 16-bit CPUs. Linear
+options use the 8-bit ISA bus. Mappings must fit the address space and leave
+RAM, CGA and other ROM bytes clear.
+
+```toml
+[bios]
+path = 'roms/system.bin'
+
+[[rom]]
+address = 0xD0000
+path = 'roms/option.bin'
+```
+
+### CMOS NVRAM
+
+Set `storage.nvram` to enable an AT-compatible clock and 64-byte CMOS image
+at ports `70h` and `71h`. XTCE creates a missing file and its parent directories,
+initializes the clock from local time, and advances it across restarts. At startup
+XTCE updates the drive types, equipment byte, conventional memory size and
+checksum. Guest writes survive reset and exit. The XT has no IRQ8 line, so
+software must poll the clock. Omit `nvram` to keep the original XT port decoding.
+
+## Floppy image mounting
+
+Use `storage.floppy0` and `storage.floppy1` or the corresponding command-line
+options to mount raw floppy images in drives A and B before booting.
 
 ```
 xtce-blue --cpu-core generated --cpu-model v20 --floppy0 "path/to/Disk01.img"
+xtce-blue --floppy0 boot.img --floppy1 data.img
 ```
+
+Use `storage.floppy0_type` and `storage.floppy1_type` to set the drive types
+independently. Omit the type to accept any of the supported image sizes.
+The Media menu can replace, eject or change write protection on either drive.
+Images start write-protected. Floppy writes stay in memory.
+
+| Type | Supported raw image sizes in KiB |
+| --- | --- |
+| `'360k'` | 160, 180, 320, 360 |
+| `'1.2m'` | 160, 180, 320, 360, 1200 |
+| `'720k'` | 720 |
+| `'1.44m'` | 720, 1440 |
+| `'none'` | Drive disabled |
 
 ## Hard disk image mounting
 
-Use `--hdd0` and optionally `--hdd1` to mount fixed VHD images as the XTIDE
-primary and secondary drive before booting:
+Use `storage.device0_vhd` and `storage.device1_vhd` or `--hdd0` and `--hdd1`
+to mount fixed VHD images as either drive 0 or drive 1, respectively.
 
 ```
 xtce-blue --hdd0 "path/to/dos.vhd"
 xtce-blue --cpu-model v20 --hdd0 "dos.vhd" --hdd1 "data.vhd"
 ```
 
-Guest write are immediately written to the VHD with no buffering. 
+Guest writes update the VHD immediately, there is no buffering or write-
+confirmation.
 
 To protect an image, set its filesystem read-only attribute or remove write
 permissions before mounting it. Such images remain readable and guest writes 
 return a disk error. There is no separate emulator write-protection option.
 Access mode is determined at mount time.
 
-Supplying either HDD option enables the controller at I/O address `300h` and
-the embedded XUB r631 ROM at `C8000h`. Both drives are autodetected.
-
-Without HDD options the controller and ROM are absent.
+Mounting either VHD enables the controller at I/O address `300h` and the
+embedded XUB r631 ROM at `C8000h`. Both drives are autodetected. An explicit
+ROM at `C8000h` replaces the entire embedded ROM. Without a VHD, the controller
+and embedded ROM are absent.
 
 Only fixed VHD images with 512-byte sectors are supported. Dynamic VHDs and
 raw HDD images (.IMG) are not supported.
@@ -175,5 +264,6 @@ See [XUB firmware README](firmware/xub/README.md) for details on the bundled XUB
  - dreNorteR for his extensive assistance decoding the V20/V30 microcode
  - Omar Cornut for the excellent Dear ImGui library
  - Blargg for the Blip_Buffer waveform synthesis library
+ - Mark Gillard for [toml++](https://github.com/marzer/tomlplusplus)
  - 640KB for the excellent [GLaBIOS](https://glabios.org/)- 
  - The XTIDE Universal BIOS Team for the excellent XUB BIOS
