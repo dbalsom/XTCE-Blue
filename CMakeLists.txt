@@ -27,6 +27,15 @@ set(EXECUTABLE_NAME ${PROJECT_NAME})
 
 add_executable(${EXECUTABLE_NAME})
 
+if(WIN32)
+    # Explorer and SDL both use the executable's first icon group.
+    enable_language(RC)
+    target_sources(${EXECUTABLE_NAME} PRIVATE resources/XTCE-Blue.rc)
+    set_source_files_properties(resources/XTCE-Blue.rc PROPERTIES
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/resources"
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/XTCE-Blue.ico")
+endif()
+
 target_include_directories(${EXECUTABLE_NAME}
     PRIVATE
         ${CMAKE_SOURCE_DIR}/src/moo
