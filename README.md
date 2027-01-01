@@ -218,6 +218,12 @@ xtce-blue --floppy0 boot.img --floppy1 data.img
 
 Use `storage.floppy0_type` and `storage.floppy1_type` to set the drive types
 independently. Omit the type to accept any of the supported image sizes.
+
+To swap disks while XTCE is running, drag a single floppy image into the
+window and release it over the highlighted drive. If your system doesn't
+report the drag position, click a drive after dropping the image or press
+Esc to cancel.
+
 The Media menu can replace, eject or change write protection on either drive.
 Images start write-protected. Floppy writes stay in memory.
 

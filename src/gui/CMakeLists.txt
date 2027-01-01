@@ -12,6 +12,8 @@ target_sources(${EXECUTABLE_NAME} PRIVATE
     DisplayDebugWindow.h
     DmacStatusWindow.cpp
     DmacStatusWindow.h
+    FloppyDrop.cpp
+    FloppyDrop.h
     imgui_memory_editor.h
     InstructionHistoryWindow.cpp
     InstructionHistoryWindow.h
@@ -25,11 +27,21 @@ target_sources(${EXECUTABLE_NAME} PRIVATE
     VideoCardStatusWindow.h
 )
 
-# Embed the About logo so the executable can run without the source tree.
-set(about_logo "${PROJECT_SOURCE_DIR}/resources/XTCE-Blue_logo_400.png")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${about_logo}")
-file(READ "${about_logo}" logo_hex HEX)
-string(REGEX REPLACE "(..)" "0x\\1,\n" logo_bytes "${logo_hex}")
-file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/AboutLogo.inc"
-    CONTENT "static constexpr unsigned char xtce_logo_png[] = {\n${logo_bytes}};\n")
+# Embed the GUI artwork so it also works outside the source tree.
+function(png_array png symbol output)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${png}")
+    file(READ "${png}" hex HEX)
+    string(REGEX REPLACE "(..)" "0x\\1,\n" bytes "${hex}")
+    set(${output} "static constexpr unsigned char ${symbol}[] = {\n${bytes}};\n" PARENT_SCOPE)
+endfunction()
+
+png_array("${PROJECT_SOURCE_DIR}/resources/XTCE-Blue_logo_400.png" xtce_logo_png about_logo)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/AboutLogo.inc" CONTENT "${about_logo}")
+
+set(floppy_art "")
+foreach(icon IN ITEMS 5_25_dd 5_25_hd 3_5_dd 3_5_hd)
+    png_array("${PROJECT_SOURCE_DIR}/images/floppy/${icon}_floppy.png" "floppy_${icon}" data)
+    string(APPEND floppy_art "${data}")
+endforeach()
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/FloppyArt.inc" CONTENT "${floppy_art}")
 target_include_directories(${EXECUTABLE_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

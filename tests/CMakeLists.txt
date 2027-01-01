@@ -99,8 +99,16 @@ if(MINGW)
 endif()
 add_test(NAME nec_cpu COMMAND nec_cpu_tests)
 
-# The standalone tests build has no xtce-blue executable to replay SSTs.
+# The standalone tests build has no GUI or xtce-blue executable to replay SSTs.
 if(TARGET xtce-blue)
+    add_executable(floppy_drop_tests FloppyDropTests.cpp ../src/gui/FloppyDrop.cpp)
+    target_include_directories(floppy_drop_tests PRIVATE "${CMAKE_BINARY_DIR}/src/gui")
+    target_link_libraries(floppy_drop_tests PRIVATE xtce_core imgui)
+    if(MINGW)
+        target_link_options(floppy_drop_tests PRIVATE -static-libgcc -static-libstdc++)
+    endif()
+    add_test(NAME floppy_drop COMMAND floppy_drop_tests)
+
     set(XTCE_V20_SST_MINIMAL_DIR "" CACHE PATH "Path to the V20 v2/minimal SST directory")
     set(XTCE_V30_SST_MINIMAL_DIR "" CACHE PATH "Path to the V30 v1/minimal SST directory")
 
